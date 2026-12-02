@@ -775,7 +775,7 @@ app.use((error, _req, res, _next) => {
   res.status(status).json({ error: error.message || 'Something went wrong.' });
 });
 
-const server = app.listen(PORT, HOST, () => {
+const server = app.listen(PORT,'0.0.0.0', () => {
   const base = `http://${HOST}:${PORT}`;
   console.log('');
   console.log('  Saffron & Sage — Restaurant Order & Kitchen Automation');
@@ -805,3 +805,5 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     });
   });
 }
+
+Bind server to 0.0.0.0
