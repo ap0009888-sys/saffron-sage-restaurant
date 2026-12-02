@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f7f2ea" />
+    <title>Daily summary · Saffron &amp; Sage</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="dash">
+    <header class="dash-header">
+      <div class="dash-header-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <div>
+            <p class="brand-name">Saffron &amp; Sage</p>
+            <p class="brand-sub">Owner summary</p>
+          </div>
+        </div>
+        <div class="dash-actions">
+          <span class="date-pill" id="report-date">Today</span>
+          <span class="role-pill" data-role-pill>Signed in</span>
+          <a class="btn ghost sm" href="/kitchen">Kitchen board</a>
+          <a class="btn ghost sm" href="/settings">Settings</a>
+          <a class="btn sm" id="download-csv" href="/api/admin/export.csv" download>⬇ Download CSV Report</a>
+          <button class="btn ghost sm" id="logout-btn" type="button">Log out</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="admin-main">
+      <div class="admin-title">
+        <p class="eyebrow">Daily summary</p>
+        <h1>Today at Saffron &amp; Sage</h1>
+        <p class="muted small">Live figures for today — refreshed automatically every 15 seconds.</p>
+      </div>
+
+      <section class="kpi-grid" aria-label="Today's numbers">
+        <article class="kpi">
+          <p class="eyebrow">Orders today</p>
+          <p class="kpi-value" id="kpi-orders">0</p>
+          <p class="kpi-note" id="kpi-orders-note">—</p>
+        </article>
+        <article class="kpi brand">
+          <p class="eyebrow">Total revenue</p>
+          <p class="kpi-value" id="kpi-revenue">₹0</p>
+          <p class="kpi-note" id="kpi-revenue-note">—</p>
+        </article>
+        <article class="kpi">
+          <p class="eyebrow">Cash</p>
+          <p class="kpi-value" id="kpi-cash">₹0</p>
+          <p class="kpi-note" id="kpi-cash-note">—</p>
+        </article>
+        <article class="kpi">
+          <p class="eyebrow">UPI / Online</p>
+          <p class="kpi-value" id="kpi-upi">₹0</p>
+          <p class="kpi-note" id="kpi-upi-note">—</p>
+        </article>
+      </section>
+
+      <div class="admin-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Best sellers</p>
+              <h2>Top-selling items</h2>
+            </div>
+          </div>
+          <ol class="top-list" id="top-items">
+            <li class="admin-empty">No orders yet today.</li>
+          </ol>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Latest activity</p>
+              <h2>Recent orders</h2>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Table</th>
+                  <th>Total</th>
+                  <th>Payment</th>
+                  <th>Status</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody id="recent-orders">
+                <tr><td colspan="6" class="admin-empty">Loading…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <p class="muted small">
+        The CSV has every order for the day, plus a totals row — open it in Excel or Google Sheets.
+      </p>
+    </main>
+
+    <div class="toast" id="toast" hidden></div>
+    <script src="/admin.js" type="module"></script>
+  </body>
+</html>

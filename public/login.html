@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f7f2ea" />
+    <meta name="robots" content="noindex" />
+    <title>Staff sign in · Saffron &amp; Sage</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="login-body">
+    <main class="login-card">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <div>
+          <p class="brand-name">Saffron &amp; Sage</p>
+          <p class="brand-sub">Staff access</p>
+        </div>
+      </div>
+
+      <h1 class="login-title">Sign in with your PIN</h1>
+      <p class="login-sub">
+        The kitchen board, daily summary and settings are private. Guests can keep ordering from
+        the QR menu without signing in.
+      </p>
+
+      <p class="login-error" id="login-error" role="alert" hidden></p>
+
+      <form class="login-form" id="login-form" novalidate>
+        <label class="field">
+          <span>PIN</span>
+          <input
+            class="pin-input"
+            id="pin"
+            name="pin"
+            type="password"
+            inputmode="numeric"
+            pattern="[0-9]{4,8}"
+            maxlength="8"
+            autocomplete="current-password"
+            aria-describedby="pin-hint"
+            required
+            autofocus
+          />
+        </label>
+        <button class="btn full" id="login-submit" type="submit">Sign in</button>
+      </form>
+
+      <p class="login-note" id="pin-hint">
+        <strong>Owner PIN</strong> opens the kitchen board, daily summary and settings.
+        <strong>Staff PIN</strong> opens the kitchen board only.
+      </p>
+
+      <a class="login-back" href="/menu?table=T1">← Back to the customer menu</a>
+    </main>
+
+    <script src="/login.js" type="module"></script>
+  </body>
+</html>

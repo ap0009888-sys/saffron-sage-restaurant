@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f7f2ea" />
+    <title>Integrations &amp; Automation · Saffron &amp; Sage</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="dash">
+    <header class="dash-header">
+      <div class="dash-header-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <div>
+            <p class="brand-name">Saffron &amp; Sage</p>
+            <p class="brand-sub">Integrations &amp; Automation</p>
+          </div>
+        </div>
+        <div class="dash-actions">
+          <span class="role-pill" data-role-pill>Signed in</span>
+          <a class="btn ghost sm" href="/kitchen">Kitchen board</a>
+          <a class="btn ghost sm" href="/admin">Daily summary</a>
+          <a class="btn ghost sm" href="/menu?table=T1" target="_blank" rel="noopener">Customer menu</a>
+          <button class="btn ghost sm" id="logout-btn" type="button">Log out</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="admin-main">
+      <div class="admin-title">
+        <p class="eyebrow">Settings</p>
+        <h1>Integrations &amp; Automation</h1>
+        <p class="muted small">
+          Optional hooks that run in the background. Orders are saved first, then synced — a slow
+          sheet or WhatsApp API never delays a customer.
+        </p>
+      </div>
+
+      <div class="settings-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Outbound webhook</p>
+              <h2>Google Sheets / n8n sync</h2>
+            </div>
+            <span class="chip subtle" id="webhook-state">Not configured</span>
+          </div>
+          <p class="muted small panel-copy">
+            Every new order and every payment marked Paid is POSTed as JSON. Paste a Google Apps
+            Script Web App URL or an n8n Webhook URL.
+          </p>
+          <form id="webhook-form" novalidate>
+            <label class="field">
+              <span>Webhook URL</span>
+              <input
+                type="url"
+                id="webhook-url"
+                placeholder="https://script.google.com/macros/s/.../exec"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <p class="field-hint">
+              Leave blank to disable syncing. Payload:
+              <code>order_id, table_no, items, total_amount, payment_method, status, created_at</code>.
+            </p>
+            <button class="btn" type="submit">Save webhook</button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">WhatsApp Business Cloud API</p>
+              <h2>Customer notifications</h2>
+            </div>
+            <span class="chip subtle" id="whatsapp-state">Test mode</span>
+          </div>
+          <p class="muted small panel-copy">
+            Messages are sent only to customers who entered a number and ticked the WhatsApp
+            opt-in at checkout: a confirmation when the order is placed, and a “ready” note when
+            the kitchen marks it Ready.
+          </p>
+          <form id="whatsapp-form" novalidate>
+            <label class="field">
+              <span>Phone Number ID</span>
+              <input
+                id="wa-phone-id"
+                inputmode="numeric"
+                placeholder="e.g. 1029384756"
+                autocomplete="off"
+              />
+            </label>
+            <label class="field">
+              <span>Access Token</span>
+              <input
+                id="wa-token"
+                type="password"
+                placeholder="Paste Meta access token"
+                autocomplete="new-password"
+              />
+            </label>
+            <p class="field-hint" id="token-hint">No token saved yet.</p>
+
+            <div class="toggle-row">
+              <div>
+                <p class="toggle-title">Test Mode / Console Simulator</p>
+                <p class="toggle-desc">
+                  When on, no Meta API call is made — messages are captured in the simulated inbox
+                  below.
+                </p>
+              </div>
+              <button
+                class="switch"
+                type="button"
+                role="switch"
+                aria-checked="true"
+                id="wa-test-toggle"
+                aria-label="Toggle WhatsApp Test Mode"
+              ></button>
+            </div>
+
+            <button class="btn" type="submit">Save WhatsApp settings</button>
+          </form>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">Console simulator</p>
+            <h2>
+              Simulated WhatsApp inbox
+              <span class="live-pill"><span class="pulse" aria-hidden="true"></span>Live</span>
+            </h2>
+          </div>
+          <span class="chip subtle" id="inbox-count">0 messages</span>
+        </div>
+        <p class="muted small panel-copy" id="inbox-note">
+          Test Mode is on — new confirmation and Ready messages are captured here instead of
+          calling Meta.
+        </p>
+        <div class="inbox" id="inbox" aria-live="polite">
+          <div class="inbox-empty">Loading inbox…</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">Delivery history</p>
+            <h2>Automation logs</h2>
+          </div>
+          <span class="chip subtle" id="log-count">0 entries</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Type</th>
+                <th>Order</th>
+                <th>Result</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody id="automation-logs">
+              <tr>
+                <td colspan="5" class="admin-empty">Loading…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <p class="muted small">
+        Webhook deliveries time out after 6 seconds. Access tokens are stored only in the local
+        SQLite file and are never shown again after saving.
+      </p>
+    </main>
+
+    <div class="toast" id="toast" hidden></div>
+    <script src="/settings.js" type="module"></script>
+  </body>
+</html>

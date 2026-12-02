@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f7f2ea" />
+    <title>Kitchen &amp; Counter · Saffron &amp; Sage</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="dash">
+    <header class="dash-header">
+      <div class="dash-header-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <div>
+            <p class="brand-name">Saffron &amp; Sage</p>
+            <p class="brand-sub">Kitchen &amp; Counter</p>
+          </div>
+          <span class="live-pill"><span class="pulse" aria-hidden="true"></span>Live</span>
+        </div>
+        <div class="dash-actions">
+          <span class="clock" id="clock">--:--:--</span>
+          <span class="role-pill" data-role-pill>Signed in</span>
+          <a class="btn ghost sm" href="/menu?table=T1" target="_blank" rel="noopener">Customer menu</a>
+          <a class="btn ghost sm" href="/settings" data-owner-only>Settings</a>
+          <a class="btn ghost sm" href="/admin" data-owner-only>Daily summary</a>
+          <button class="btn ghost sm" id="logout-btn" type="button">Log out</button>
+        </div>
+      </div>
+      <div class="dash-tabs" role="tablist" aria-label="Dashboard sections">
+        <button class="dash-tab active" type="button" data-tab="live" role="tab" aria-selected="true">
+          Live Orders <span class="count-badge" id="live-count">0</span>
+        </button>
+        <button class="dash-tab" type="button" data-tab="menu" role="tab" aria-selected="false" data-owner-only>
+          Menu Manager
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <section id="tab-live" class="tab-panel">
+        <div class="board" id="board"></div>
+        <p class="board-foot" id="board-foot">Auto-refreshing every 3 seconds.</p>
+      </section>
+
+      <section id="tab-menu" class="tab-panel" hidden>
+        <div class="manager">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">Menu manager</p>
+                <h2>Add a new item</h2>
+              </div>
+            </div>
+            <form id="add-item-form" class="add-form">
+              <label class="field">
+                <span>Item name</span>
+                <input name="name" maxlength="80" required placeholder="e.g. Filter Coffee" />
+              </label>
+              <label class="field">
+                <span>Category</span>
+                <select name="category" id="add-category" required></select>
+              </label>
+              <label class="field">
+                <span>Price (₹)</span>
+                <input name="price" type="number" min="1" max="100000" step="1" required placeholder="149" />
+              </label>
+              <label class="field">
+                <span>Description</span>
+                <input name="description" maxlength="300" placeholder="Short description shown on the menu" />
+              </label>
+              <div class="form-actions">
+                <button class="btn full" type="submit">Add item to menu</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">Available on the QR menu</p>
+                <h2>Items &amp; prices</h2>
+              </div>
+              <span class="chip subtle" id="menu-total">—</span>
+            </div>
+            <div id="manager-list" class="manager-list">
+              <div class="empty">Loading menu…</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" hidden></div>
+    <script src="/kitchen.js" type="module"></script>
+  </body>
+</html>

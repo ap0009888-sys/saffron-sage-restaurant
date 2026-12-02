@@ -1,0 +1,18 @@
+{
+  "name": "rasoi-orders",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Restaurant QR ordering, kitchen dashboard and daily sales report",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

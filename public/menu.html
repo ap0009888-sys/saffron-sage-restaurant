@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f7f2ea" />
+    <title>Saffron &amp; Sage · Order from your table</title>
+    <meta
+      name="description"
+      content="Scan, order and track your food at Saffron & Sage, Indiranagar."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="menu-page">
+    <header class="menu-header">
+      <div class="menu-header-inner">
+        <div class="appbar-row">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">S</span>
+            <div>
+              <p class="brand-name">Saffron &amp; Sage</p>
+              <p class="brand-sub">Indiranagar · Bengaluru</p>
+            </div>
+          </div>
+          <div class="table-badge" id="table-badge" aria-live="polite">Table T1</div>
+        </div>
+        <p class="appbar-note">Fresh from our kitchen · order in a tap, we'll bring it over.</p>
+        <nav class="tabs" id="tabs" aria-label="Menu categories"></nav>
+      </div>
+    </header>
+
+    <main class="menu-shell">
+      <section id="menu-view">
+        <div class="menu-intro">
+          <div>
+            <p class="eyebrow">Menu</p>
+            <h1 class="display-title">What are you craving?</h1>
+          </div>
+          <span class="chip subtle" id="menu-count">Loading…</span>
+        </div>
+        <div id="menu-sections" class="menu-sections">
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+        </div>
+      </section>
+
+      <section id="confirmation" class="confirmation" hidden>
+        <div class="confirm-card">
+          <div class="check-badge" aria-hidden="true">✓</div>
+          <p class="eyebrow center">Order placed</p>
+          <h1 class="confirm-title">Order <span id="confirm-number">#1001</span></h1>
+          <p class="muted center small" id="confirm-meta">Table T1</p>
+
+          <ol class="tracker" id="tracker">
+            <li data-step="Pending"><span class="dot">1</span>Pending</li>
+            <li data-step="Preparing"><span class="dot">2</span>Preparing</li>
+            <li data-step="Ready"><span class="dot">3</span>Ready</li>
+            <li data-step="Completed"><span class="dot">4</span>Completed</li>
+          </ol>
+          <p class="status-line" id="status-line">We've sent your order to the kitchen.</p>
+
+          <div class="confirm-items" id="confirm-items"></div>
+          <div class="confirm-total"><span>Total</span><strong id="confirm-order-total">₹0</strong></div>
+          <p class="payment-note" id="payment-note"></p>
+
+          <div class="confirm-actions">
+            <a class="btn ghost full" id="order-again" href="/menu?table=T1">Order something else</a>
+          </div>
+          <p class="muted small center confirmation-foot">
+            This screen updates live — keep it open to follow your order.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <div class="cart-bar" id="cart-bar" hidden>
+      <div class="cart-bar-inner">
+        <div class="cart-summary">
+          <div class="cart-count" aria-hidden="true">
+            <span>🛍️</span><b id="cart-count">0</b>
+          </div>
+          <div>
+            <p class="cart-total" id="cart-total">₹0</p>
+            <p class="cart-meta" id="cart-meta">No items yet</p>
+          </div>
+        </div>
+        <button class="btn" id="place-order" type="button">Place Order →</button>
+      </div>
+    </div>
+
+    <div class="modal" id="checkout" hidden role="dialog" aria-modal="true" aria-labelledby="checkout-title">
+      <div class="modal-card">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Table <span id="checkout-table">T1</span></p>
+            <h2 id="checkout-title">Confirm your order</h2>
+          </div>
+          <button class="icon-btn" id="close-checkout" type="button" aria-label="Close">✕</button>
+        </div>
+
+        <div class="checkout-items" id="checkout-items"></div>
+        <div class="checkout-total"><span>Total payable</span><strong id="checkout-total">₹0</strong></div>
+
+        <form id="checkout-form" novalidate>
+          <div class="field-row">
+            <label class="field">
+              <span>Name (optional)</span>
+              <input
+                type="text"
+                id="customer-name"
+                name="customerName"
+                placeholder="Your name"
+                maxlength="80"
+                autocomplete="name"
+              />
+            </label>
+            <label class="field">
+              <span>WhatsApp number (optional)</span>
+              <input
+                type="tel"
+                id="customer-phone"
+                name="phone"
+                placeholder="10-digit mobile"
+                inputmode="numeric"
+                maxlength="13"
+                autocomplete="tel-national"
+              />
+            </label>
+          </div>
+
+          <label class="consent">
+            <input type="checkbox" id="whatsapp-optin" />
+            <span>
+              Send me order updates &amp; offers on WhatsApp. I agree to receive messages from
+              Saffron &amp; Sage.
+            </span>
+          </label>
+
+          <fieldset class="pay-fieldset">
+            <legend>Payment method</legend>
+            <div class="pay-options">
+              <label class="pay-option">
+                <input type="radio" name="paymentMethod" value="Cash" checked />
+                <span class="pay-icon" aria-hidden="true">💵</span>
+                <span>
+                  <strong>Cash at Counter</strong>
+                  <small>Pay after your meal</small>
+                </span>
+              </label>
+              <label class="pay-option">
+                <input type="radio" name="paymentMethod" value="UPI" />
+                <span class="pay-icon" aria-hidden="true">📱</span>
+                <span>
+                  <strong>UPI / Online</strong>
+                  <small>Scan &amp; pay at the counter</small>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <p class="form-error" id="checkout-error" hidden></p>
+          <button class="btn full" id="confirm-order" type="submit">
+            Confirm Order · <span id="confirm-total">₹0</span>
+          </button>
+          <p class="muted small center modal-note">No payment is charged inside the app.</p>
+        </form>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
+    <script src="/menu.js" type="module"></script>
+  </body>
+</html>
