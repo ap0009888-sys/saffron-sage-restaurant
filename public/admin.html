@@ -31,6 +31,9 @@
         <button class="dash-tab active" type="button" data-tab="summary" role="tab" aria-selected="true">
           Daily summary
         </button>
+        <button class="dash-tab" type="button" data-tab="service" role="tab" aria-selected="false">
+          Table Service <span class="count-badge" id="service-count">0</span>
+        </button>
         <button class="dash-tab" type="button" data-tab="tables" role="tab" aria-selected="false">
           Tables &amp; QR Links
         </button>
@@ -155,6 +158,30 @@
         <p class="muted small">
           The CSV has every order for the day, plus a totals row — open it in Excel or Google Sheets.
         </p>
+      </section>
+
+      <section id="tab-service" class="panel-stack" hidden>
+        <div class="admin-title">
+          <p class="eyebrow">Floor service</p>
+          <h1>Table service requests</h1>
+          <p class="muted small">
+            Guests tap Bring Water, Call Waiter or Request Bill on their table's menu. Resolve each
+            request here once a server has handled it — the guest's screen clears itself.
+          </p>
+        </div>
+
+        <section class="panel service-panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Live queue</p>
+              <h2>Waiting right now</h2>
+            </div>
+            <span class="chip subtle" id="service-status">—</span>
+          </div>
+          <div class="alert-list" id="service-request-list">
+            <div class="empty">Loading requests…</div>
+          </div>
+        </section>
       </section>
 
       <section id="tab-tables" class="panel-stack" hidden>

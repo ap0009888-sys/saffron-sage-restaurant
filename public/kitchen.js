@@ -23,7 +23,6 @@ const state = {
   orders: [],
   menu: [],
   tables: [],
-  requests: [],
   filter: '',
   filterSignature: '',
   tab: 'live',
@@ -31,8 +30,6 @@ const state = {
   firstLoad: true,
   loading: false,
   lastErrorAt: 0,
-  availabilityOpen: false,
-  seenRequests: new Set(),
 };
 
 function escapeHtml(value) {
@@ -60,146 +57,6 @@ function timeOf(timestamp) {
     hour: '2-digit',
     minute: '2-digit',
   });
-}
-
-// --- Guest service requests ------------------------------------------------
-async function loadRequests() {
-  try {
-    const res = await apiFetch('/api/service-requests');
-    if (!res.ok) return;
-    const data = await res.json();
-    state.requests = data.requests ?? [];
-    renderRequests();
-  } catch {
-    /* the next poll retries */
-  }
-}
-
-function waitingFor(timestamp) {
-  const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000));
-  return minutes < 1 ? 'just now' : `${minutes} min`;
-}
-
-function renderRequests() {
-  const section = $('#service-alerts');
-  const list = $('#alert-list');
-  const fresh = new Set();
-  for (const request of state.requests) {
-    if (!state.seenRequests.has(request.id)) fresh.add(request.id);
-    state.seenRequests.add(request.id);
-  }
-
-  section.hidden = state.requests.length === 0;
-  $('#alerts-count').textContent = `${state.requests.length} open`;
-
-  if (!state.requests.length) {
-    list.innerHTML = '';
-    return;
-  }
-
-  list.innerHTML = state.requests
-    .map(
-      (request) => `
-        <article class="alert-banner ${request.type} ${fresh.has(request.id) ? 'fresh' : ''}" data-request="${request.id}">
-          <span class="alert-table">${escapeHtml(request.tableCode)}</span>
-          <div class="alert-body">
-            <p class="alert-label">Table ${escapeHtml(request.tableCode)} — ${escapeHtml(request.label)}</p>
-            <p class="alert-meta">Waiting ${waitingFor(request.createdAt)} · ${timeOf(request.createdAt)}</p>
-          </div>
-          <button class="btn sm dark" type="button" data-resolve="${request.id}">Mark Done</button>
-        </article>`,
-    )
-    .join('');
-}
-
-async function resolveRequest(id) {
-  try {
-    const res = await apiFetch(`/api/service-requests/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'resolved' }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not close that request.');
-    toast(`Table ${data.request.tableCode} request completed`);
-    await loadRequests();
-  } catch (error) {
-    toast(error.message, true);
-  }
-}
-
-// --- In stock / sold out drawer -------------------------------------------
-async function loadAvailability() {
-  try {
-    const res = await apiFetch('/api/menu');
-    if (!res.ok) return;
-    const data = await res.json();
-    state.menu = data.items ?? [];
-    renderAvailability(data.categories ?? []);
-  } catch {
-    $('#availability-list').innerHTML = '<span class="muted small">Could not load the menu.</span>';
-  }
-}
-
-function renderAvailability(categories = null) {
-  const soldOut = state.menu.filter((item) => !item.available).length;
-  $('#availability-status').textContent = soldOut
-    ? `${soldOut} sold out`
-    : `${state.menu.length} in stock`;
-  $('#availability-status').className = `chip ${soldOut ? 'unpaid' : 'paid'}`;
-
-  if (!state.availabilityOpen) return;
-
-  const order = categories ?? [...new Set(state.menu.map((item) => item.category))];
-  const groups = order
-    .map((category) => ({
-      category,
-      items: state.menu.filter((item) => item.category === category),
-    }))
-    .filter((group) => group.items.length);
-
-  $('#availability-list').innerHTML = groups
-    .map(
-      (group) => `
-        <div class="availability-group">
-          <p class="eyebrow">${escapeHtml(group.category)}</p>
-          ${group.items
-            .map(
-              (item) => `
-              <div class="availability-row ${item.available ? '' : 'is-out'}">
-                <span class="availability-name">${escapeHtml(item.emoji)} ${escapeHtml(item.name)}</span>
-                <button class="switch" type="button" role="switch"
-                  aria-checked="${item.available}"
-                  aria-label="Mark ${escapeHtml(item.name)} ${item.available ? 'sold out' : 'in stock'}"
-                  data-availability="${item.id}"></button>
-                <span class="availability ${item.available ? 'on' : ''}">${item.available ? 'In stock' : 'Sold Out'}</span>
-              </div>`,
-            )
-            .join('')}
-        </div>`,
-    )
-    .join('');
-}
-
-async function toggleDishAvailability(id) {
-  const item = state.menu.find((entry) => entry.id === id);
-  if (!item) return;
-
-  try {
-    const res = await apiFetch(`/api/menu/${id}/availability`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ available: !item.available }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not update the dish.');
-    item.available = data.item.available;
-    renderAvailability();
-    toast(`${data.item.name} is ${data.item.available ? 'back in stock' : 'sold out'}`);
-  } catch (error) {
-    toast(error.message, true);
-    await loadAvailability();
-  }
 }
 
 // --- Live tables overview --------------------------------------------------
@@ -390,7 +247,7 @@ async function patchOrder(id, body) {
   }
 }
 
-// --- Menu manager ---------------------------------------------------------
+// --- Menu manager (availability for chefs) --------------------------------
 async function loadManager() {
   try {
     const res = await apiFetch('/api/menu');
@@ -404,22 +261,28 @@ async function loadManager() {
 }
 
 function renderManager(categories) {
-  const select = $('#add-category');
-  if (select.options.length === 0) {
-    select.innerHTML = categories
-      .map((category) => `<option value="${escapeHtml(category)}">${escapeHtml(category)}</option>`)
-      .join('');
-  }
+  const soldOut = state.menu.filter((item) => !item.available).length;
+  const inStock = state.menu.length - soldOut;
 
-  const available = state.menu.filter((item) => item.available).length;
-  $('#menu-total').textContent = `${available} of ${state.menu.length} available`;
+  $('#menu-total').textContent = `${inStock} in stock · ${soldOut} sold out`;
+  $('#menu-out-count').textContent = soldOut;
+  $('#menu-out-count').className = soldOut ? 'count-badge alert' : 'count-badge';
 
-  const groups = categories
+  const order = categories?.length
+    ? categories
+    : [...new Set(state.menu.map((item) => item.category))];
+
+  const groups = order
     .map((category) => ({
       category,
       items: state.menu.filter((item) => item.category === category),
     }))
     .filter((group) => group.items.length);
+
+  if (!groups.length) {
+    $('#manager-list').innerHTML = '<div class="empty">No dishes on the menu yet.</div>';
+    return;
+  }
 
   $('#manager-list').innerHTML = groups
     .map(
@@ -437,102 +300,53 @@ function managerRow(item) {
     <div class="manager-row ${item.available ? '' : 'is-out'}" data-id="${item.id}">
       <div class="manager-info">
         <p class="manager-name">${escapeHtml(item.emoji)} ${escapeHtml(item.name)}</p>
-        <p class="manager-desc">${escapeHtml(item.description)}</p>
+        <p class="manager-desc">${inr.format(item.price)}${item.available ? '' : ' · sold out'}</p>
       </div>
       <div class="manager-controls">
-        <label class="price-edit">
-          ₹
-          <input type="number" min="1" max="100000" step="1" value="${item.price}"
-            data-price aria-label="Price for ${escapeHtml(item.name)}" />
-        </label>
-        <button class="btn sm ghost" type="button" data-save="${item.id}">Save</button>
         <button class="switch" type="button" role="switch" aria-checked="${item.available}"
-          aria-label="Toggle availability for ${escapeHtml(item.name)}" data-toggle="${item.id}"></button>
-        <span class="availability ${item.available ? 'on' : ''}">${item.available ? 'Available' : 'Out of stock'}</span>
+          aria-label="Mark ${escapeHtml(item.name)} ${item.available ? 'sold out' : 'in stock'}"
+          data-menu-toggle="${item.id}"></button>
+        <span class="availability ${item.available ? 'on' : ''}">${item.available ? 'In stock' : 'Sold Out'}</span>
       </div>
     </div>`;
 }
 
-async function savePrice(id, value) {
-  const price = Number(value);
-  if (!Number.isInteger(price) || price < 1 || price > 100000) {
-    toast('Enter a whole rupee price between ₹1 and ₹1,00,000.', true);
-    return;
-  }
-  const item = state.menu.find((entry) => entry.id === id);
-  await updateMenuItem(id, { price }, `${item?.name ?? 'Item'} priced at ${inr.format(price)}`);
-}
-
-async function toggleAvailability(id) {
+async function toggleDish(id) {
   const item = state.menu.find((entry) => entry.id === id);
   if (!item) return;
-  await updateMenuItem(
-    id,
-    { available: !item.available },
-    `${item.name} is now ${item.available ? 'out of stock' : 'available'}`,
-  );
-}
 
-async function updateMenuItem(id, patch, successMessage) {
   try {
-    const res = await apiFetch(`/api/menu/${id}`, {
+    const res = await apiFetch(`/api/menu/${id}/availability`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ available: !item.available }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not update the item.');
-    toast(successMessage);
-    await loadManager();
+    if (!res.ok) throw new Error(data.error || 'Could not update the dish.');
+    item.available = data.item.available;
+    renderManager();
+    toast(`${data.item.name} is ${data.item.available ? 'back in stock' : 'sold out'}`);
   } catch (error) {
     toast(error.message, true);
     await loadManager();
-  }
-}
-
-async function addItem(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const payload = {
-    name: form.name.value.trim(),
-    category: form.category.value,
-    price: Number(form.price.value),
-    description: form.description.value.trim(),
-  };
-
-  const button = form.querySelector('button[type="submit"]');
-  button.disabled = true;
-  try {
-    const res = await apiFetch('/api/menu', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not add the item.');
-    form.reset();
-    toast(`${data.item.name} added to the menu`);
-    await loadManager();
-  } catch (error) {
-    toast(error.message, true);
-  } finally {
-    button.disabled = false;
   }
 }
 
 // --- Wiring ---------------------------------------------------------------
-document.querySelectorAll('.dash-tab').forEach((tab) => {
-  tab.addEventListener('click', () => {
-    state.tab = tab.dataset.tab;
-    document.querySelectorAll('.dash-tab').forEach((entry) => {
-      const active = entry.dataset.tab === state.tab;
-      entry.classList.toggle('active', active);
-      entry.setAttribute('aria-selected', String(active));
-    });
-    $('#tab-live').hidden = state.tab !== 'live';
-    $('#tab-menu').hidden = state.tab !== 'menu';
-    if (state.tab === 'menu') loadManager();
+function showTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll('.dash-tab').forEach((entry) => {
+    const active = entry.dataset.tab === state.tab;
+    entry.classList.toggle('active', active);
+    entry.setAttribute('aria-selected', String(active));
   });
+  $('#tab-live').hidden = state.tab !== 'live';
+  $('#tab-menu').hidden = state.tab !== 'menu';
+  if (state.tab === 'menu') loadManager();
+}
+
+document.querySelectorAll('.dash-tab').forEach((tab) => {
+  tab.addEventListener('click', () => showTab(tab.dataset.tab));
 });
 
 $('#table-filter').addEventListener('change', (event) => {
@@ -554,50 +368,11 @@ $('#board').addEventListener('click', (event) => {
 });
 
 $('#manager-list').addEventListener('click', (event) => {
-  const save = event.target.closest('[data-save]');
-  if (save) {
-    const row = save.closest('.manager-row');
-    savePrice(Number(save.dataset.save), row.querySelector('[data-price]').value);
-    return;
-  }
-  const toggle = event.target.closest('[data-toggle]');
-  if (toggle) {
-    toggleAvailability(Number(toggle.dataset.toggle));
-  }
+  const toggle = event.target.closest('[data-menu-toggle]');
+  if (!toggle) return;
+  toggle.disabled = true;
+  toggleDish(Number(toggle.dataset.menuToggle));
 });
-
-$('#manager-list').addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter') return;
-  const input = event.target.closest('[data-price]');
-  if (!input) return;
-  event.preventDefault();
-  const row = input.closest('.manager-row');
-  savePrice(Number(row.dataset.id), input.value);
-});
-
-$('#alert-list').addEventListener('click', (event) => {
-  const button = event.target.closest('[data-resolve]');
-  if (!button) return;
-  button.disabled = true;
-  resolveRequest(Number(button.dataset.resolve));
-});
-
-$('#availability-toggle').addEventListener('click', async () => {
-  state.availabilityOpen = !state.availabilityOpen;
-  $('#availability-toggle').setAttribute('aria-expanded', String(state.availabilityOpen));
-  $('#availability-body').hidden = !state.availabilityOpen;
-  if (state.availabilityOpen) {
-    if (!state.menu.length) await loadAvailability();
-    else renderAvailability();
-  }
-});
-
-$('#availability-list').addEventListener('click', (event) => {
-  const toggle = event.target.closest('[data-availability]');
-  if (toggle) toggleDishAvailability(Number(toggle.dataset.availability));
-});
-
-$('#add-item-form').addEventListener('submit', addItem);
 
 function tickClock() {
   $('#clock').textContent = new Date().toLocaleTimeString('en-IN', { hour12: false });
@@ -608,11 +383,7 @@ function connectStream() {
   const source = new EventSource('/api/events');
   source.addEventListener('orders', () => loadOrders());
   source.addEventListener('tables', () => loadTables());
-  source.addEventListener('service', () => loadRequests());
-  source.addEventListener('menu', () => {
-    if (state.tab === 'menu') loadManager();
-    if (state.availabilityOpen) loadAvailability();
-  });
+  source.addEventListener('menu', () => loadManager());
 }
 
 async function init() {
@@ -633,19 +404,16 @@ async function init() {
   }
 
   loadOrders();
-  loadRequests();
+  loadManager();
   setInterval(() => {
     if (document.visibilityState === 'visible') loadOrders();
   }, 3000);
-  setInterval(() => {
-    if (document.visibilityState === 'visible') loadRequests();
-  }, 8000);
   connectStream();
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       loadOrders();
-      loadRequests();
+      loadManager();
     }
   });
 }

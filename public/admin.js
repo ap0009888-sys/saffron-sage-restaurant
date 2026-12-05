@@ -11,6 +11,7 @@ const inr = new Intl.NumberFormat('en-IN', {
 const state = {
   tables: [],
   menu: [],
+  requests: [],
   customers: [],
   feedback: [],
   crmTotals: { customers: 0, visits: 0, spend: 0, repeat: 0, averageSpend: 0 },
@@ -186,6 +187,73 @@ function renderTableSales() {
         </tr>`,
     )
     .join('');
+}
+
+// --- Table service requests -----------------------------------------------
+function waitingFor(timestamp) {
+  const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000));
+  return minutes < 1 ? 'waiting just now' : `waiting ${minutes} min`;
+}
+
+async function loadServiceRequests() {
+  try {
+    const res = await apiFetch('/api/service-requests');
+    if (!res.ok) throw new Error('Could not load service requests.');
+    const data = await res.json();
+    state.requests = data.requests ?? [];
+    renderServiceRequests();
+  } catch (error) {
+    $('#service-request-list').innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function renderServiceRequests() {
+  const list = $('#service-request-list');
+  const count = state.requests.length;
+
+  $('#service-count').textContent = count;
+  $('#service-count').className = count ? 'count-badge alert' : 'count-badge';
+  $('#service-status').textContent = count
+    ? `${count} open ${count === 1 ? 'request' : 'requests'}`
+    : 'All clear';
+  $('#service-status').className = `chip ${count ? 'unpaid' : 'paid'}`;
+
+  if (!count) {
+    list.innerHTML =
+      '<div class="empty">No open requests — every table is looked after.</div>';
+    return;
+  }
+
+  list.innerHTML = state.requests
+    .map(
+      (request) => `
+        <article class="alert-banner ${request.type}" data-request="${request.id}">
+          <span class="alert-table">${escapeHtml(request.tableCode)}</span>
+          <div class="alert-body">
+            <p class="alert-label">Table ${escapeHtml(request.tableCode)} — ${escapeHtml(request.label)}</p>
+            <p class="alert-meta">${waitingFor(request.createdAt)} · raised at ${timeOf(request.createdAt)}</p>
+          </div>
+          <button class="btn sm dark" type="button" data-resolve="${request.id}">Mark Done</button>
+        </article>`,
+    )
+    .join('');
+}
+
+async function resolveRequest(id) {
+  try {
+    const res = await apiFetch(`/api/service-requests/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'resolved' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not close that request.');
+    toast(`Table ${data.request.tableCode} request completed`);
+    await loadServiceRequests();
+  } catch (error) {
+    toast(error.message, true);
+    await loadServiceRequests();
+  }
 }
 
 // --- Tables & QR links ----------------------------------------------------
@@ -544,9 +612,11 @@ document.querySelectorAll('.dash-tab').forEach((tab) => {
       entry.setAttribute('aria-selected', String(active));
     });
     $('#tab-summary').hidden = state.tab !== 'summary';
+    $('#tab-service').hidden = state.tab !== 'service';
     $('#tab-tables').hidden = state.tab !== 'tables';
     $('#tab-menu').hidden = state.tab !== 'menu';
     $('#tab-guests').hidden = state.tab !== 'guests';
+    if (state.tab === 'service') loadServiceRequests();
     if (state.tab === 'tables') loadTables();
     if (state.tab === 'menu') loadMenu();
     if (state.tab === 'guests') {
@@ -559,6 +629,13 @@ document.querySelectorAll('.dash-tab').forEach((tab) => {
 $('#summary-table-filter').addEventListener('change', (event) => {
   state.filter = event.target.value;
   loadSummary();
+});
+
+$('#service-request-list').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-resolve]');
+  if (!button) return;
+  button.disabled = true;
+  resolveRequest(Number(button.dataset.resolve));
 });
 
 $('#table-cards').addEventListener('click', (event) => {
@@ -581,6 +658,7 @@ $('#add-table-form').addEventListener('submit', addTable);
 async function refresh() {
   await loadTables();
   await loadSummary();
+  await loadServiceRequests();
   if (state.tab === 'menu') await loadMenu();
   if (state.tab === 'guests') {
     await loadFeedback();
@@ -601,6 +679,11 @@ async function init() {
   setInterval(() => {
     if (document.visibilityState === 'visible') refresh();
   }, 15000);
+
+  // Guest taps arrive instantly; the 15s refresh is only a safety net.
+  if ('EventSource' in window) {
+    new EventSource('/api/events').addEventListener('service', () => loadServiceRequests());
+  }
 }
 
 init();
