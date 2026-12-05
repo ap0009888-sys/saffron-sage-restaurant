@@ -125,6 +125,46 @@
             <button class="btn" type="submit">Save WhatsApp settings</button>
           </form>
         </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Payments &amp; reviews</p>
+              <h2>UPI ID &amp; Google review link</h2>
+            </div>
+            <span class="chip subtle" id="pay-state">Checkout</span>
+          </div>
+          <p class="muted small panel-copy">
+            The bill sheet on the QR menu builds a UPI QR for the exact amount using this ID, and
+            sends 4–5 star guests straight to this review link.
+          </p>
+          <form id="pay-form" novalidate>
+            <label class="field">
+              <span>Merchant UPI ID</span>
+              <input
+                id="upi-id"
+                placeholder="saffronandsage@upi"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <p class="field-hint">Used as <code>pa=</code> in the UPI QR. Leave blank to hide the QR.</p>
+
+            <label class="field">
+              <span>Google Maps review URL</span>
+              <input
+                id="review-url"
+                type="url"
+                placeholder="https://g.page/r/…/review"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <p class="field-hint">Happy guests are sent here after rating you 4–5 stars.</p>
+
+            <button class="btn" type="submit">Save payment &amp; review settings</button>
+          </form>
+        </section>
       </div>
 
       <section class="panel">

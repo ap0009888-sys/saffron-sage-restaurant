@@ -89,13 +89,94 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+  CREATE TABLE IF NOT EXISTS tables (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    table_code TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL,
+    seats INTEGER NOT NULL DEFAULT 4,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS service_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    table_code TEXT NOT NULL,
+    request_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    resolved_at INTEGER
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_service_requests_status
+    ON service_requests(status, created_at);
+  CREATE INDEX IF NOT EXISTS idx_service_requests_table
+    ON service_requests(table_code, status);
+
+  CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    table_code TEXT,
+    order_id INTEGER,
+    rating INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    name TEXT,
+    phone TEXT,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at);
+
+  CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_key TEXT NOT NULL UNIQUE,
+    name TEXT,
+    phone TEXT,
+    visits INTEGER NOT NULL DEFAULT 0,
+    total_spend INTEGER NOT NULL DEFAULT 0,
+    last_order_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_customers_spend ON customers(total_spend);
 `);
+
+// --- Tables ---------------------------------------------------------------
+export function normaliseTableCode(value) {
+  return String(value ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9\- ]/g, '')
+    .slice(0, 12);
+}
+
+// Older databases store the table only on orders.table_number. Add the dedicated
+// table_code column, backfill it from the existing values and keep both in sync
+// so historical orders keep working untouched.
+function ensureOrderTableCode() {
+  const columns = db.prepare('PRAGMA table_info(orders)').all();
+  if (!columns.some((column) => column.name === 'table_code')) {
+    db.exec('ALTER TABLE orders ADD COLUMN table_code TEXT');
+  }
+
+  db.prepare(
+    `UPDATE orders SET table_code = UPPER(TRIM(table_number))
+     WHERE table_code IS NULL OR table_code = ''`,
+  ).run();
+
+  db.exec('CREATE INDEX IF NOT EXISTS idx_orders_table_code ON orders(table_code)');
+}
+
+ensureOrderTableCode();
 
 const SETTINGS_DEFAULTS = {
   webhook_url: '',
   whatsapp_phone_id: '',
   whatsapp_token: '',
   whatsapp_test_mode: '1',
+  upi_id: 'saffronandsage@upi',
+  google_review_url: '',
 };
 
 for (const [key, value] of Object.entries(SETTINGS_DEFAULTS)) {
@@ -183,6 +264,7 @@ function mapOrder(row, items = []) {
     id: row.id,
     orderNumber: 1000 + row.id,
     table: row.table_number,
+    tableCode: row.table_code ?? row.table_number,
     customerName: row.customer_name,
     phone: row.phone,
     whatsappOptIn: Boolean(row.whatsapp_opt_in),
@@ -279,6 +361,7 @@ export function getOrder(id) {
 
 function insertOrderRow({
   tableNumber,
+  tableCode = null,
   customerName = null,
   phone = null,
   whatsappOptIn = false,
@@ -290,18 +373,20 @@ function insertOrderRow({
 }) {
   const total = items.reduce((sum, item) => sum + item.price * item.qty, 0);
   const now = createdAt;
+  const code = normaliseTableCode(tableCode ?? tableNumber);
 
   db.exec('BEGIN IMMEDIATE');
   try {
     const info = db
       .prepare(
         `INSERT INTO orders
-          (table_number, customer_name, phone, whatsapp_opt_in, payment_method,
+          (table_number, table_code, customer_name, phone, whatsapp_opt_in, payment_method,
            payment_status, status, total, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        tableNumber,
+        code,
+        code,
         customerName,
         phone,
         whatsappOptIn ? 1 : 0,
@@ -320,6 +405,8 @@ function insertOrderRow({
     for (const item of items) {
       insertItem.run(orderId, item.menuItemId ?? null, item.name, item.price, item.qty);
     }
+
+    recordCustomerVisit({ name: customerName, phone, spend: total, at: now });
 
     db.exec('COMMIT');
     return orderId;
@@ -384,7 +471,11 @@ export function updateOrder(id, patch) {
   return getOrder(id);
 }
 
-export function getDaySummary(start, end) {
+export function getDaySummary(start, end, tableCode = null) {
+  const tableFilter = normaliseTableCode(tableCode) || null;
+  const filter = tableFilter ? ' AND COALESCE(o.table_code, o.table_number) = ?' : '';
+  const args = tableFilter ? [start, end, tableFilter] : [start, end];
+
   const totals = db
     .prepare(
       `SELECT
@@ -396,33 +487,34 @@ export function getDaySummary(start, end) {
          COALESCE(SUM(CASE WHEN payment_method = 'UPI' THEN 1 ELSE 0 END), 0) AS upiOrders,
          COALESCE(SUM(CASE WHEN payment_status = 'Paid' THEN total ELSE 0 END), 0) AS paidAmount,
          COALESCE(SUM(CASE WHEN payment_status = 'Unpaid' THEN total ELSE 0 END), 0) AS unpaidAmount
-       FROM orders
-       WHERE created_at >= ? AND created_at < ?`,
+       FROM orders o
+       WHERE o.created_at >= ? AND o.created_at < ?${filter}`,
     )
-    .get(start, end);
+    .get(...args);
 
   const topItems = db
     .prepare(
       `SELECT oi.name, SUM(oi.qty) AS qty, SUM(oi.qty * oi.price) AS revenue
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE o.created_at >= ? AND o.created_at < ?
+       WHERE o.created_at >= ? AND o.created_at < ?${filter}
        GROUP BY oi.name
        ORDER BY qty DESC, revenue DESC
        LIMIT 8`,
     )
-    .all(start, end);
+    .all(...args);
 
   const recentIds = db
     .prepare(
-      `SELECT id FROM orders
-       WHERE created_at >= ? AND created_at < ?
-       ORDER BY created_at DESC
+      `SELECT o.id FROM orders o
+       WHERE o.created_at >= ? AND o.created_at < ?${filter}
+       ORDER BY o.created_at DESC
        LIMIT 6`,
     )
-    .all(start, end);
+    .all(...args);
 
   return {
+    table: tableFilter,
     totalOrders: totals.totalOrders,
     revenue: totals.revenue,
     averageOrderValue: totals.totalOrders ? Math.round(totals.revenue / totals.totalOrders) : 0,
@@ -445,12 +537,405 @@ export function getOrdersInRange(start, end) {
     });
 }
 
+// --- Table registry & occupancy -------------------------------------------
+function mapTable(row) {
+  return {
+    id: row.id,
+    tableCode: row.table_code,
+    label: row.label,
+    seats: row.seats,
+    isActive: Boolean(row.is_active),
+  };
+}
+
+export function listTables({ includeInactive = false } = {}) {
+  const rows = db
+    .prepare(`SELECT * FROM tables ${includeInactive ? '' : 'WHERE is_active = 1'} ORDER BY id`)
+    .all();
+  return rows.map(mapTable);
+}
+
+export function getTable(id) {
+  const row = db.prepare('SELECT * FROM tables WHERE id = ?').get(id);
+  return row ? mapTable(row) : null;
+}
+
+export function getTableByCode(code) {
+  const normalised = normaliseTableCode(code);
+  if (!normalised) return null;
+  const row = db.prepare('SELECT * FROM tables WHERE table_code = ?').get(normalised);
+  return row ? mapTable(row) : null;
+}
+
+export function createTable({ tableCode, label = '', seats = 4 }) {
+  const code = normaliseTableCode(tableCode);
+  const fallbackLabel = /^T\d+$/.test(code) ? `Table ${code.slice(1)}` : `Table ${code}`;
+  const info = db
+    .prepare(
+      `INSERT INTO tables (table_code, label, seats, is_active, created_at)
+       VALUES (?, ?, ?, 1, ?)`,
+    )
+    .run(code, label || fallbackLabel, seats, Date.now());
+  return getTable(Number(info.lastInsertRowid));
+}
+
+export function updateTable(id, patch) {
+  const existing = db.prepare('SELECT * FROM tables WHERE id = ?').get(id);
+  if (!existing) return null;
+
+  const fields = [];
+  const values = [];
+  if (patch.label !== undefined) {
+    fields.push('label = ?');
+    values.push(patch.label);
+  }
+  if (patch.seats !== undefined) {
+    fields.push('seats = ?');
+    values.push(patch.seats);
+  }
+  if (patch.isActive !== undefined) {
+    fields.push('is_active = ?');
+    values.push(patch.isActive ? 1 : 0);
+  }
+  if (!fields.length) return mapTable(existing);
+
+  values.push(id);
+  db.prepare(`UPDATE tables SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+  return getTable(id);
+}
+
+function activeOrderCounts(since) {
+  const rows = db
+    .prepare(
+      `SELECT COALESCE(table_code, table_number) AS code, COUNT(*) AS count
+       FROM orders
+       WHERE status IN ('Pending', 'Preparing', 'Ready') AND created_at >= ?
+       GROUP BY code`,
+    )
+    .all(since);
+  return new Map(rows.map((row) => [row.code, row.count]));
+}
+
+function dayTableTotals(start, end) {
+  const rows = db
+    .prepare(
+      `SELECT COALESCE(table_code, table_number) AS code,
+              COUNT(*) AS orders,
+              COALESCE(SUM(total), 0) AS revenue
+       FROM orders
+       WHERE created_at >= ? AND created_at < ?
+       GROUP BY code`,
+    )
+    .all(start, end);
+  return new Map(rows.map((row) => [row.code, { orders: row.orders, revenue: row.revenue }]));
+}
+
+export function listTablesWithStats(start, end, { includeInactive = false } = {}) {
+  const busy = activeOrderCounts(start);
+  const today = dayTableTotals(start, end);
+
+  return listTables({ includeInactive }).map((table) => ({
+    ...table,
+    activeOrders: busy.get(table.tableCode) ?? 0,
+    orders: today.get(table.tableCode)?.orders ?? 0,
+    revenue: today.get(table.tableCode)?.revenue ?? 0,
+  }));
+}
+
+// --- Guest service requests -----------------------------------------------
+export const SERVICE_REQUEST_TYPES = {
+  water: 'Bring Water',
+  waiter: 'Call Waiter',
+  bill: 'Request Bill (QR / Cash)',
+};
+
+const SERVICE_DEDUPE_MS = 3 * 60 * 1000;
+
+function mapServiceRequest(row) {
+  return {
+    id: row.id,
+    tableCode: row.table_code,
+    type: row.request_type,
+    label: SERVICE_REQUEST_TYPES[row.request_type] ?? row.request_type,
+    note: row.note,
+    status: row.status,
+    createdAt: row.created_at,
+    resolvedAt: row.resolved_at ?? null,
+  };
+}
+
+export function createServiceRequest({ tableCode, requestType, note = '' }) {
+  const code = normaliseTableCode(tableCode);
+  const type = String(requestType ?? '').trim().toLowerCase();
+  if (!SERVICE_REQUEST_TYPES[type]) throw new Error('Unknown service request type.');
+
+  const now = Date.now();
+  // A double tap (or a flaky phone connection) must not flood the kitchen.
+  const existing = db
+    .prepare(
+      `SELECT * FROM service_requests
+       WHERE table_code = ? AND request_type = ? AND status = 'open' AND created_at >= ?
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(code, type, now - SERVICE_DEDUPE_MS);
+
+  if (existing) return { request: mapServiceRequest(existing), duplicate: true };
+
+  const info = db
+    .prepare(
+      `INSERT INTO service_requests (table_code, request_type, status, note, created_at)
+       VALUES (?, ?, 'open', ?, ?)`,
+    )
+    .run(code, type, String(note).slice(0, 200), now);
+
+  const row = db
+    .prepare('SELECT * FROM service_requests WHERE id = ?')
+    .get(Number(info.lastInsertRowid));
+  return { request: mapServiceRequest(row), duplicate: false };
+}
+
+export function listServiceRequests({ status = 'open', limit = 40 } = {}) {
+  const rows =
+    status === 'all'
+      ? db
+          .prepare('SELECT * FROM service_requests ORDER BY created_at DESC, id DESC LIMIT ?')
+          .all(limit)
+      : db
+          .prepare(
+            `SELECT * FROM service_requests WHERE status = ?
+             ORDER BY created_at ASC, id ASC LIMIT ?`,
+          )
+          .all(status, limit);
+  return rows.map(mapServiceRequest);
+}
+
+export function resolveServiceRequest(id) {
+  const row = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(id);
+  if (!row) return null;
+  const resolvedAt = Date.now();
+  db.prepare("UPDATE service_requests SET status = 'resolved', resolved_at = ? WHERE id = ?").run(
+    resolvedAt,
+    id,
+  );
+  return mapServiceRequest({ ...row, status: 'resolved', resolved_at: resolvedAt });
+}
+
+// --- Table bill ------------------------------------------------------------
+export function getTableBill(tableCode) {
+  const table = getTableByCode(tableCode);
+  if (!table) return null;
+
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+
+  // "Current session" = everything ordered at this table today, so a guest who
+  // ordered twice sees one running bill instead of two.
+  const rows = db
+    .prepare(
+      `SELECT * FROM orders
+       WHERE COALESCE(table_code, table_number) = ? AND created_at >= ?
+       ORDER BY created_at ASC, id ASC`,
+    )
+    .all(table.tableCode, start.getTime());
+
+  const orders = rows.map((row) =>
+    mapOrder(
+      row,
+      db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(row.id),
+    ),
+  );
+
+  const itemCount = orders.reduce(
+    (sum, order) => sum + order.items.reduce((count, item) => count + item.qty, 0),
+    0,
+  );
+  const grandTotal = orders.reduce((sum, order) => sum + order.total, 0);
+  const paidAmount = orders
+    .filter((order) => order.paymentStatus === 'Paid')
+    .reduce((sum, order) => sum + order.total, 0);
+  const dueAmount = grandTotal - paidAmount;
+
+  // Menu prices already include GST, so the tax split is carved out of the total.
+  const taxTotal = Math.round(grandTotal - grandTotal / 1.05);
+  const cgst = Math.round(taxTotal / 2);
+  const sgst = taxTotal - cgst;
+
+  return {
+    tableCode: table.tableCode,
+    tableLabel: table.label,
+    seats: table.seats,
+    hasOrders: orders.length > 0,
+    orders,
+    itemCount,
+    taxableAmount: grandTotal - taxTotal,
+    cgst,
+    sgst,
+    taxTotal,
+    grandTotal,
+    paidAmount,
+    dueAmount,
+    payable: dueAmount,
+  };
+}
+
+// --- Guest feedback --------------------------------------------------------
+function mapFeedback(row) {
+  return {
+    id: row.id,
+    tableCode: row.table_code,
+    orderId: row.order_id,
+    rating: row.rating,
+    note: row.note,
+    name: row.name,
+    phone: row.phone,
+    createdAt: row.created_at,
+  };
+}
+
+export function createFeedback({
+  tableCode = null,
+  orderId = null,
+  rating,
+  note = '',
+  name = null,
+  phone = null,
+}) {
+  const now = Date.now();
+  const info = db
+    .prepare(
+      `INSERT INTO feedback (table_code, order_id, rating, note, name, phone, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      tableCode ? normaliseTableCode(tableCode) : null,
+      orderId,
+      rating,
+      String(note).slice(0, 600),
+      name,
+      phone,
+      now,
+    );
+  return mapFeedback(db.prepare('SELECT * FROM feedback WHERE id = ?').get(Number(info.lastInsertRowid)));
+}
+
+export function listFeedback(limit = 50) {
+  return db
+    .prepare('SELECT * FROM feedback ORDER BY created_at DESC, id DESC LIMIT ?')
+    .all(limit)
+    .map(mapFeedback);
+}
+
+// --- Customer CRM ----------------------------------------------------------
+function customerKey(name, phone) {
+  const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
+  if (cleanPhone) return `p:${cleanPhone}`;
+  const cleanName = name ? String(name).trim().toLowerCase().slice(0, 80) : '';
+  return cleanName ? `n:${cleanName}` : null;
+}
+
+const CUSTOMER_UPSERT = `INSERT INTO customers
+    (customer_key, name, phone, visits, total_spend, last_order_at, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(customer_key) DO UPDATE SET
+    name = COALESCE(excluded.name, customers.name),
+    phone = COALESCE(excluded.phone, customers.phone),
+    visits = customers.visits + excluded.visits,
+    total_spend = customers.total_spend + excluded.total_spend,
+    last_order_at = COALESCE(excluded.last_order_at, customers.last_order_at),
+    updated_at = excluded.updated_at`;
+
+export function recordCustomerVisit({ name = null, phone = null, spend = 0, at = Date.now() }) {
+  const key = customerKey(name, phone);
+  if (!key) return null;
+
+  const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : null;
+  db.prepare(CUSTOMER_UPSERT).run(
+    key,
+    name ? String(name).trim().slice(0, 80) : null,
+    cleanPhone || null,
+    1,
+    spend,
+    at,
+    at,
+    at,
+  );
+  return db.prepare('SELECT * FROM customers WHERE customer_key = ?').get(key);
+}
+
+// A guest who leaves feedback without ordering still belongs in the CRM.
+export function recordCustomerContact({ name = null, phone = null }) {
+  const key = customerKey(name, phone);
+  if (!key) return null;
+  const now = Date.now();
+  const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : null;
+
+  db.prepare(
+    `INSERT INTO customers
+       (customer_key, name, phone, visits, total_spend, last_order_at, created_at, updated_at)
+     VALUES (?, ?, ?, 0, 0, NULL, ?, ?)
+     ON CONFLICT(customer_key) DO UPDATE SET
+       name = COALESCE(excluded.name, customers.name),
+       phone = COALESCE(excluded.phone, customers.phone),
+       updated_at = excluded.updated_at`,
+  ).run(key, name ? String(name).trim().slice(0, 80) : null, cleanPhone || null, now, now);
+
+  return db.prepare('SELECT * FROM customers WHERE customer_key = ?').get(key);
+}
+
+export function listCustomers() {
+  return db
+    .prepare(
+      `SELECT c.*,
+         (SELECT COUNT(*) FROM feedback f WHERE c.phone IS NOT NULL AND f.phone = c.phone)
+           AS feedback_count,
+         (SELECT AVG(f.rating) FROM feedback f WHERE c.phone IS NOT NULL AND f.phone = c.phone)
+           AS avg_rating
+       FROM customers c
+       ORDER BY c.total_spend DESC, c.visits DESC, c.last_order_at DESC, c.id DESC`,
+    )
+    .all()
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      phone: row.phone,
+      visits: row.visits,
+      totalSpend: row.total_spend,
+      lastOrderAt: row.last_order_at,
+      createdAt: row.created_at,
+      feedbackCount: row.feedback_count,
+      avgRating: row.avg_rating === null ? null : Math.round(row.avg_rating * 10) / 10,
+    }));
+}
+
+// Existing databases have orders but no CRM rows yet — build the ledger once.
+function backfillCustomers() {
+  const existing = db.prepare('SELECT COUNT(*) AS count FROM customers').get().count;
+  if (existing > 0) return;
+
+  const orders = db
+    .prepare(
+      'SELECT customer_name, phone, total, created_at FROM orders ORDER BY created_at ASC, id ASC',
+    )
+    .all();
+
+  for (const order of orders) {
+    recordCustomerVisit({
+      name: order.customer_name,
+      phone: order.phone,
+      spend: order.total,
+      at: order.created_at,
+    });
+  }
+}
+
 // --- Settings & automation -----------------------------------------------
 const SETTING_FIELDS = {
   webhookUrl: 'webhook_url',
   whatsappPhoneNumberId: 'whatsapp_phone_id',
   whatsappAccessToken: 'whatsapp_token',
   whatsappTestMode: 'whatsapp_test_mode',
+  upiId: 'upi_id',
+  googleReviewUrl: 'google_review_url',
 };
 
 export function readSettings() {
@@ -461,6 +946,8 @@ export function readSettings() {
     whatsappPhoneNumberId: map.whatsapp_phone_id ?? '',
     whatsappAccessToken: map.whatsapp_token ?? '',
     whatsappTestMode: map.whatsapp_test_mode !== '0',
+    upiId: map.upi_id ?? '',
+    googleReviewUrl: map.google_review_url ?? '',
   };
 }
 
@@ -536,8 +1023,23 @@ export function listWhatsAppMessages(limit = 40) {
 }
 
 // ---------------------------------------------------------------------------
-// First-run seed: 8 menu items + 2 sample orders so the app is never empty.
+// First-run seed: tables T1–T8, 8 menu items + 2 sample orders so the app is
+// never empty.
 // ---------------------------------------------------------------------------
+function seedTables() {
+  const count = db.prepare('SELECT COUNT(*) AS count FROM tables').get().count;
+  if (count > 0) return;
+
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO tables (table_code, label, seats, is_active, created_at)
+     VALUES (?, ?, 4, 1, ?)`,
+  );
+  const now = Date.now();
+  for (let index = 1; index <= 8; index += 1) {
+    insert.run(`T${index}`, `Table ${index}`, now);
+  }
+}
+
 function seedIfEmpty() {
   const menuCount = db.prepare('SELECT COUNT(*) AS count FROM menu_items').get().count;
   if (menuCount === 0) {
@@ -581,6 +1083,9 @@ function seedIfEmpty() {
   }
 }
 
+seedTables();
 seedIfEmpty();
+backfillCustomers();
 
-console.log('[db] SQLite ready at data/restaurant.db');
+const tableCount = db.prepare('SELECT COUNT(*) AS count FROM tables').get().count;
+console.log(`[db] SQLite ready at data/restaurant.db (${tableCount} tables)`);

@@ -40,6 +40,55 @@
 
     <main>
       <section id="tab-live" class="tab-panel">
+        <section class="service-alerts" id="service-alerts" aria-live="polite" hidden>
+          <div class="alerts-head">
+            <div>
+              <p class="eyebrow">Guest requests</p>
+              <h2 class="strip-title">Table service</h2>
+            </div>
+            <span class="chip subtle" id="alerts-count">0 open</span>
+          </div>
+          <div class="alert-list" id="alert-list"></div>
+        </section>
+
+        <section class="tables-strip" aria-label="Live tables overview">
+          <div class="strip-head">
+            <div>
+              <p class="eyebrow">Live tables overview</p>
+              <h2 class="strip-title">Floor status</h2>
+            </div>
+            <div class="strip-controls">
+              <span class="chip subtle" id="tables-status">—</span>
+              <label class="inline-filter">
+                <span>Table</span>
+                <select id="table-filter">
+                  <option value="">All tables</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="table-tiles" id="table-tiles">
+            <span class="muted small">Loading tables…</span>
+          </div>
+        </section>
+
+        <section class="availability-drawer">
+          <button class="drawer-toggle" id="availability-toggle" type="button" aria-expanded="false">
+            <span class="drawer-title">Menu Availability <span class="muted small">· 86 a dish in one tap</span></span>
+            <span class="chip subtle" id="availability-status">—</span>
+            <span class="drawer-caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="drawer-body" id="availability-body" hidden>
+            <p class="muted small">
+              Sold-out dishes grey out on the QR menu instantly. Toggle back to In Stock when the
+              kitchen restocks.
+            </p>
+            <div id="availability-list" class="availability-list">
+              <span class="muted small">Loading menu…</span>
+            </div>
+          </div>
+        </section>
+
         <div class="board" id="board"></div>
         <p class="board-foot" id="board-foot">Auto-refreshing every 3 seconds.</p>
       </section>

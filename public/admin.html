@@ -27,81 +27,277 @@
           <button class="btn ghost sm" id="logout-btn" type="button">Log out</button>
         </div>
       </div>
+      <div class="dash-tabs" role="tablist" aria-label="Owner sections">
+        <button class="dash-tab active" type="button" data-tab="summary" role="tab" aria-selected="true">
+          Daily summary
+        </button>
+        <button class="dash-tab" type="button" data-tab="tables" role="tab" aria-selected="false">
+          Tables &amp; QR Links
+        </button>
+        <button class="dash-tab" type="button" data-tab="menu" role="tab" aria-selected="false">
+          Menu &amp; Sold Out
+        </button>
+        <button class="dash-tab" type="button" data-tab="guests" role="tab" aria-selected="false">
+          Guests &amp; CRM
+        </button>
+      </div>
     </header>
 
     <main class="admin-main">
-      <div class="admin-title">
-        <p class="eyebrow">Daily summary</p>
-        <h1>Today at Saffron &amp; Sage</h1>
-        <p class="muted small">Live figures for today — refreshed automatically every 15 seconds.</p>
-      </div>
-
-      <section class="kpi-grid" aria-label="Today's numbers">
-        <article class="kpi">
-          <p class="eyebrow">Orders today</p>
-          <p class="kpi-value" id="kpi-orders">0</p>
-          <p class="kpi-note" id="kpi-orders-note">—</p>
-        </article>
-        <article class="kpi brand">
-          <p class="eyebrow">Total revenue</p>
-          <p class="kpi-value" id="kpi-revenue">₹0</p>
-          <p class="kpi-note" id="kpi-revenue-note">—</p>
-        </article>
-        <article class="kpi">
-          <p class="eyebrow">Cash</p>
-          <p class="kpi-value" id="kpi-cash">₹0</p>
-          <p class="kpi-note" id="kpi-cash-note">—</p>
-        </article>
-        <article class="kpi">
-          <p class="eyebrow">UPI / Online</p>
-          <p class="kpi-value" id="kpi-upi">₹0</p>
-          <p class="kpi-note" id="kpi-upi-note">—</p>
-        </article>
-      </section>
-
-      <div class="admin-grid">
-        <section class="panel">
-          <div class="panel-head">
+      <section id="tab-summary" class="panel-stack">
+        <div class="admin-title">
+          <div class="title-row">
             <div>
-              <p class="eyebrow">Best sellers</p>
-              <h2>Top-selling items</h2>
+              <p class="eyebrow">Daily summary</p>
+              <h1>Today at Saffron &amp; Sage</h1>
+              <p class="muted small">Live figures for today — refreshed automatically every 15 seconds.</p>
+            </div>
+            <div class="strip-controls">
+              <span class="chip subtle" id="summary-scope">All tables</span>
+              <label class="inline-filter">
+                <span>Table</span>
+                <select id="summary-table-filter">
+                  <option value="">All tables</option>
+                </select>
+              </label>
             </div>
           </div>
-          <ol class="top-list" id="top-items">
-            <li class="admin-empty">No orders yet today.</li>
-          </ol>
+        </div>
+
+        <section class="kpi-grid" aria-label="Today's numbers">
+          <article class="kpi">
+            <p class="eyebrow">Orders today</p>
+            <p class="kpi-value" id="kpi-orders">0</p>
+            <p class="kpi-note" id="kpi-orders-note">—</p>
+          </article>
+          <article class="kpi brand">
+            <p class="eyebrow">Total revenue</p>
+            <p class="kpi-value" id="kpi-revenue">₹0</p>
+            <p class="kpi-note" id="kpi-revenue-note">—</p>
+          </article>
+          <article class="kpi">
+            <p class="eyebrow">Cash</p>
+            <p class="kpi-value" id="kpi-cash">₹0</p>
+            <p class="kpi-note" id="kpi-cash-note">—</p>
+          </article>
+          <article class="kpi">
+            <p class="eyebrow">UPI / Online</p>
+            <p class="kpi-value" id="kpi-upi">₹0</p>
+            <p class="kpi-note" id="kpi-upi-note">—</p>
+          </article>
         </section>
+
+        <div class="admin-grid">
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">Best sellers</p>
+                <h2>Top-selling items</h2>
+              </div>
+            </div>
+            <ol class="top-list" id="top-items">
+              <li class="admin-empty">No orders yet today.</li>
+            </ol>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">Latest activity</p>
+                <h2>Recent orders</h2>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th>Order</th>
+                    <th>Table</th>
+                    <th>Total</th>
+                    <th>Payment</th>
+                    <th>Status</th>
+                    <th>Time</th>
+                  </tr>
+                </thead>
+                <tbody id="recent-orders">
+                  <tr><td colspan="6" class="admin-empty">Loading…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
 
         <section class="panel">
           <div class="panel-head">
             <div>
-              <p class="eyebrow">Latest activity</p>
-              <h2>Recent orders</h2>
+              <p class="eyebrow">Table-wise sales</p>
+              <h2>Revenue by table</h2>
             </div>
+            <span class="chip subtle" id="table-sales-total">—</span>
           </div>
           <div class="table-wrap">
             <table class="data">
               <thead>
                 <tr>
-                  <th>Order</th>
-                  <th>Table</th>
-                  <th>Total</th>
-                  <th>Payment</th>
-                  <th>Status</th>
-                  <th>Time</th>
+                  <th>Table code</th>
+                  <th>Orders today</th>
+                  <th>Revenue today</th>
+                  <th>Live status</th>
                 </tr>
               </thead>
-              <tbody id="recent-orders">
-                <tr><td colspan="6" class="admin-empty">Loading…</td></tr>
+              <tbody id="table-sales">
+                <tr><td colspan="4" class="admin-empty">Loading tables…</td></tr>
               </tbody>
             </table>
           </div>
         </section>
-      </div>
 
-      <p class="muted small">
-        The CSV has every order for the day, plus a totals row — open it in Excel or Google Sheets.
-      </p>
+        <p class="muted small">
+          The CSV has every order for the day, plus a totals row — open it in Excel or Google Sheets.
+        </p>
+      </section>
+
+      <section id="tab-tables" class="panel-stack" hidden>
+        <div class="admin-title">
+          <p class="eyebrow">Floor plan</p>
+          <h1>Tables &amp; QR links</h1>
+          <p class="muted small">
+            Every table has its own QR code and link. Print the code, or copy the link — guests land on
+            the menu already set to that table.
+          </p>
+        </div>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Add a table</p>
+              <h2>New table</h2>
+            </div>
+            <span class="chip subtle" id="tables-count">—</span>
+          </div>
+          <form id="add-table-form" class="add-form">
+            <label class="field">
+              <span>Table code</span>
+              <input name="tableCode" maxlength="12" required placeholder="T9" />
+            </label>
+            <label class="field">
+              <span>Label (optional)</span>
+              <input name="label" maxlength="40" placeholder="Table 9" />
+            </label>
+            <label class="field">
+              <span>Seats</span>
+              <input name="seats" type="number" min="1" max="40" step="1" value="4" required />
+            </label>
+            <div class="form-actions">
+              <button class="btn full" type="submit">Add table</button>
+            </div>
+          </form>
+        </section>
+
+        <div class="table-card-grid" id="table-cards">
+          <div class="empty">Loading tables…</div>
+        </div>
+      </section>
+
+      <section id="tab-menu" class="panel-stack" hidden>
+        <div class="admin-title">
+          <p class="eyebrow">Menu control</p>
+          <h1>In stock &amp; sold out</h1>
+          <p class="muted small">
+            Flip a dish to Sold Out and it greys out on the QR menu instantly, with the Add button
+            disabled.
+          </p>
+        </div>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Availability</p>
+              <h2>Every dish</h2>
+            </div>
+            <span class="chip subtle" id="admin-menu-count">—</span>
+          </div>
+          <div id="admin-menu-list" class="manager-list">
+            <div class="empty">Loading menu…</div>
+          </div>
+        </section>
+      </section>
+
+      <section id="tab-guests" class="panel-stack" hidden>
+        <div class="admin-title">
+          <p class="eyebrow">Guests</p>
+          <h1>Customer CRM &amp; feedback</h1>
+          <p class="muted small">
+            Every guest who ordered or left a note, with visit count and lifetime spend. Ratings of
+            1–3 stars land here privately.
+          </p>
+        </div>
+
+        <section class="kpi-grid" aria-label="Guest numbers">
+          <article class="kpi">
+            <p class="eyebrow">Known guests</p>
+            <p class="kpi-value" id="crm-guests">0</p>
+            <p class="kpi-note" id="crm-guests-note">—</p>
+          </article>
+          <article class="kpi brand">
+            <p class="eyebrow">Lifetime spend</p>
+            <p class="kpi-value" id="crm-spend">₹0</p>
+            <p class="kpi-note" id="crm-spend-note">—</p>
+          </article>
+          <article class="kpi">
+            <p class="eyebrow">Repeat guests</p>
+            <p class="kpi-value" id="crm-repeat">0</p>
+            <p class="kpi-note" id="crm-repeat-note">—</p>
+          </article>
+          <article class="kpi">
+            <p class="eyebrow">Private notes</p>
+            <p class="kpi-value" id="crm-private">0</p>
+            <p class="kpi-note" id="crm-private-note">—</p>
+          </article>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Customer CRM</p>
+              <h2>Guests &amp; spend</h2>
+            </div>
+            <a class="btn sm" id="download-crm" href="/api/admin/crm.csv" download>
+              ⬇ Download CRM CSV
+            </a>
+          </div>
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th>Guest</th>
+                  <th>Phone</th>
+                  <th>Visits</th>
+                  <th>Total spend</th>
+                  <th>Last visit</th>
+                  <th>Rating</th>
+                </tr>
+              </thead>
+              <tbody id="crm-rows">
+                <tr><td colspan="6" class="admin-empty">Loading guests…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Private guest feedback</p>
+              <h2>What guests told us</h2>
+            </div>
+            <span class="chip subtle" id="feedback-count">—</span>
+          </div>
+          <div class="feedback-list" id="feedback-list">
+            <div class="empty">Loading feedback…</div>
+          </div>
+        </section>
+      </section>
     </main>
 
     <div class="toast" id="toast" hidden></div>

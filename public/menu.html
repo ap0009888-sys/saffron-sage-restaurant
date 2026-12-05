@@ -23,7 +23,15 @@
               <p class="brand-sub">Indiranagar · Bengaluru</p>
             </div>
           </div>
-          <div class="table-badge" id="table-badge" aria-live="polite">Table T1</div>
+          <div class="table-slot">
+            <span class="table-badge prominent" id="table-badge" aria-live="polite" hidden>
+              Ordering for <b class="table-code" id="table-badge-code">T1</b>
+            </span>
+            <label class="table-picker" id="table-picker" hidden>
+              <span class="eyebrow">Table</span>
+              <select id="table-select" aria-label="Select your table"></select>
+            </label>
+          </div>
         </div>
         <p class="appbar-note">Fresh from our kitchen · order in a tap, we'll bring it over.</p>
         <nav class="tabs" id="tabs" aria-label="Menu categories"></nav>
@@ -66,7 +74,8 @@
           <p class="payment-note" id="payment-note"></p>
 
           <div class="confirm-actions">
-            <a class="btn ghost full" id="order-again" href="/menu?table=T1">Order something else</a>
+            <button class="btn full" id="confirm-open-bill" type="button">View &amp; Pay Bill</button>
+            <a class="btn ghost full" id="order-again" href="/menu">Order something else</a>
           </div>
           <p class="muted small center confirmation-foot">
             This screen updates live — keep it open to follow your order.
@@ -75,19 +84,47 @@
       </section>
     </main>
 
-    <div class="cart-bar" id="cart-bar" hidden>
-      <div class="cart-bar-inner">
-        <div class="cart-summary">
-          <div class="cart-count" aria-hidden="true">
-            <span>🛍️</span><b id="cart-count">0</b>
-          </div>
-          <div>
-            <p class="cart-total" id="cart-total">₹0</p>
-            <p class="cart-meta" id="cart-meta">No items yet</p>
-          </div>
+    <div class="bottom-stack" id="bottom-stack">
+      <div class="bill-prompt" id="bill-prompt" hidden>
+        <div class="bill-prompt-text">
+          <strong>Finished ordering?</strong>
+          <span>See your table bill and pay in a tap.</span>
         </div>
-        <button class="btn" id="place-order" type="button">Place Order →</button>
+        <button class="btn sm" id="open-bill" type="button">View &amp; Pay Bill</button>
       </div>
+
+      <div class="cart-bar" id="cart-bar" hidden>
+        <div class="cart-bar-inner">
+          <div class="cart-summary">
+            <div class="cart-count" aria-hidden="true">
+              <span>🛍️</span><b id="cart-count">0</b>
+            </div>
+            <div>
+              <p class="cart-total" id="cart-total">₹0</p>
+              <p class="cart-meta" id="cart-meta">No items yet</p>
+            </div>
+          </div>
+          <button class="btn" id="place-order" type="button">Place Order →</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="service-dock" id="service-dock">
+      <div class="service-menu" id="service-menu" hidden>
+        <p class="eyebrow">Table <span id="service-table">—</span></p>
+        <button class="service-action" type="button" data-service="water">
+          <span aria-hidden="true">💧</span> Bring Water
+        </button>
+        <button class="service-action" type="button" data-service="waiter">
+          <span aria-hidden="true">🙋</span> Call Waiter
+        </button>
+        <button class="service-action" type="button" data-service="bill">
+          <span aria-hidden="true">🧾</span> Request Bill (QR / Cash)
+        </button>
+      </div>
+      <button class="service-fab" id="service-toggle" type="button" aria-expanded="false">
+        <span aria-hidden="true">🛎️</span> Table Service
+      </button>
     </div>
 
     <div class="modal" id="checkout" hidden role="dialog" aria-modal="true" aria-labelledby="checkout-title">
@@ -104,6 +141,11 @@
         <div class="checkout-total"><span>Total payable</span><strong id="checkout-total">₹0</strong></div>
 
         <form id="checkout-form" novalidate>
+          <label class="field checkout-table-row" id="checkout-table-row" hidden>
+            <span>Your table</span>
+            <select id="checkout-table-select" aria-label="Select your table"></select>
+          </label>
+
           <div class="field-row">
             <label class="field">
               <span>Name (optional)</span>
@@ -117,7 +159,7 @@
               />
             </label>
             <label class="field">
-              <span>WhatsApp number (optional)</span>
+              <span>Mobile (optional)</span>
               <input
                 type="tel"
                 id="customer-phone"
@@ -130,42 +172,117 @@
             </label>
           </div>
 
-          <label class="consent">
-            <input type="checkbox" id="whatsapp-optin" />
-            <span>
-              Send me order updates &amp; offers on WhatsApp. I agree to receive messages from
-              Saffron &amp; Sage.
-            </span>
-          </label>
-
-          <fieldset class="pay-fieldset">
-            <legend>Payment method</legend>
-            <div class="pay-options">
-              <label class="pay-option">
-                <input type="radio" name="paymentMethod" value="Cash" checked />
-                <span class="pay-icon" aria-hidden="true">💵</span>
-                <span>
-                  <strong>Cash at Counter</strong>
-                  <small>Pay after your meal</small>
-                </span>
-              </label>
-              <label class="pay-option">
-                <input type="radio" name="paymentMethod" value="UPI" />
-                <span class="pay-icon" aria-hidden="true">📱</span>
-                <span>
-                  <strong>UPI / Online</strong>
-                  <small>Scan &amp; pay at the counter</small>
-                </span>
-              </label>
+          <div class="upsell" id="upsell" hidden>
+            <div class="upsell-head">
+              <p class="eyebrow">Complete your meal</p>
+              <p class="upsell-title" id="upsell-title">A little something to go with that?</p>
             </div>
-          </fieldset>
+            <div class="upsell-list" id="upsell-list"></div>
+          </div>
 
           <p class="form-error" id="checkout-error" hidden></p>
           <button class="btn full" id="confirm-order" type="submit">
             Confirm Order · <span id="confirm-total">₹0</span>
           </button>
-          <p class="muted small center modal-note">No payment is charged inside the app.</p>
+          <p class="muted small center modal-note">
+            No payment now — settle at your table whenever you're ready.
+          </p>
         </form>
+      </div>
+    </div>
+
+    <div class="modal" id="bill-modal" hidden role="dialog" aria-modal="true" aria-labelledby="bill-title">
+      <div class="modal-card bill-card">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Table <span id="bill-table">T1</span></p>
+            <h2 id="bill-title">Table Bill &amp; Checkout</h2>
+          </div>
+          <button class="icon-btn" id="close-bill" type="button" aria-label="Close">✕</button>
+        </div>
+
+        <div id="bill-body">
+          <div class="bill-orders" id="bill-orders"></div>
+
+          <dl class="bill-totals" id="bill-totals"></dl>
+
+          <div class="bill-split" id="bill-split">
+            <div class="split-head">
+              <p class="eyebrow">Split the bill</p>
+              <span class="muted small">Even split</span>
+            </div>
+            <div class="split-options" id="split-options" role="group" aria-label="Split between people">
+              <button type="button" data-split="1" class="active" aria-pressed="true">1</button>
+              <button type="button" data-split="2" aria-pressed="false">2</button>
+              <button type="button" data-split="3" aria-pressed="false">3</button>
+              <button type="button" data-split="4" aria-pressed="false">4</button>
+            </div>
+            <p class="split-amount" id="split-amount">—</p>
+          </div>
+
+          <div class="bill-pay" id="bill-pay">
+            <button class="btn full" id="pay-upi" type="button">Pay via UPI QR Now</button>
+            <button class="btn ghost full" id="ask-waiter" type="button">
+              Ask Waiter for QR / Cash at Table
+            </button>
+          </div>
+
+          <div class="upi-panel" id="upi-panel" hidden>
+            <div class="qr-holder" id="upi-qr"></div>
+            <p class="small muted center" id="upi-note"></p>
+            <p class="upi-id" id="upi-id"></p>
+          </div>
+
+          <p class="bill-confirm" id="bill-confirm" hidden></p>
+        </div>
+
+        <section class="rating" id="rating" hidden>
+          <p class="eyebrow">How was your meal?</p>
+          <h3 class="rating-title">Tap a star to rate your visit</h3>
+          <div class="stars" id="stars" role="group" aria-label="Rate your experience from 1 to 5 stars">
+            <button type="button" data-star="1" aria-label="1 star">★</button>
+            <button type="button" data-star="2" aria-label="2 stars">★</button>
+            <button type="button" data-star="3" aria-label="3 stars">★</button>
+            <button type="button" data-star="4" aria-label="4 stars">★</button>
+            <button type="button" data-star="5" aria-label="5 stars">★</button>
+          </div>
+
+          <div class="rating-google" id="rating-google" hidden>
+            <p class="rating-copy">Thank you! A 30-second review helps our little kitchen a lot.</p>
+            <a class="btn full" id="google-link" href="#" target="_blank" rel="noopener">
+              Rate us on Google →
+            </a>
+          </div>
+
+          <form class="rating-private" id="rating-private" hidden novalidate>
+            <p class="rating-copy" id="rating-private-note">
+              Sorry we missed the mark — tell us what happened and the owner will see it privately.
+            </p>
+            <label class="field">
+              <span>What went wrong?</span>
+              <textarea
+                id="feedback-note"
+                rows="3"
+                maxlength="600"
+                placeholder="The dal was cold, service was slow…"
+              ></textarea>
+            </label>
+            <div class="field-row">
+              <label class="field">
+                <span>Name (optional)</span>
+                <input id="feedback-name" maxlength="80" placeholder="Your name" />
+              </label>
+              <label class="field">
+                <span>Mobile (optional)</span>
+                <input id="feedback-phone" type="tel" maxlength="13" placeholder="10-digit mobile" />
+              </label>
+            </div>
+            <p class="form-error" id="feedback-error" hidden></p>
+            <button class="btn full" type="submit">Send private feedback</button>
+          </form>
+
+          <p class="rating-done" id="rating-done" hidden>Thank you — your feedback reached the owner.</p>
+        </section>
       </div>
     </div>
 

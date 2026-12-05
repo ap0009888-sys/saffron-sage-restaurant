@@ -72,6 +72,11 @@ function renderForm(data) {
 
   $('#wa-test-toggle').setAttribute('aria-checked', String(settings.whatsappTestMode));
   updateWhatsAppBadge();
+
+  $('#upi-id').value = settings.upiId;
+  $('#review-url').value = settings.googleReviewUrl;
+  $('#pay-state').textContent = settings.upiId ? 'UPI ready' : 'No UPI ID';
+  $('#pay-state').className = `chip ${settings.upiId ? 'paid' : 'unpaid'}`;
 }
 
 function updateWhatsAppBadge() {
@@ -210,6 +215,24 @@ $('#whatsapp-form').addEventListener('submit', async (event) => {
     renderForm(data);
     renderActivity(data);
     toast('WhatsApp settings saved.');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#pay-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = await patchSettings({
+      upiId: $('#upi-id').value.trim(),
+      googleReviewUrl: $('#review-url').value.trim(),
+    });
+    renderForm(data);
+    toast('Payment & review settings saved.');
   } catch (error) {
     toast(error.message, true);
   } finally {

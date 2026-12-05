@@ -4,22 +4,36 @@ import { fileURLToPath } from 'node:url';
 import {
   CATEGORIES,
   ORDER_STATUSES,
+  SERVICE_REQUEST_TYPES,
   addAutomationLog,
   addWhatsAppMessage,
+  createFeedback,
   createMenuItem,
   createOrder,
+  createServiceRequest,
+  createTable,
   db,
   getDaySummary,
   getOrder,
   getOrdersInRange,
+  getTableBill,
+  getTableByCode,
   listActiveOrders,
   listAutomationLogs,
+  listCustomers,
+  listFeedback,
   listMenuItems,
+  listServiceRequests,
+  listTablesWithStats,
   listWhatsAppMessages,
+  normaliseTableCode,
   readSettings,
+  recordCustomerContact,
+  resolveServiceRequest,
   saveSettings,
   updateMenuItem,
   updateOrder,
+  updateTable,
 } from './db.js';
 import {
   ROLE_LABELS,
@@ -40,7 +54,8 @@ import {
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || '127.0.0.1';
+// Render (and most PaaS hosts) need the server on every interface, not just loopback.
+const HOST = process.env.HOST || '0.0.0.0';
 
 const app = express();
 app.disable('x-powered-by');
@@ -238,6 +253,246 @@ app.patch('/api/menu/:id', requireApi('owner'), (req, res, next) => {
   }
 });
 
+// Kitchen staff can 86 a dish without being able to touch its price.
+app.patch('/api/menu/:id/availability', requireApi('owner', 'staff'), (req, res, next) => {
+  try {
+    if (typeof req.body?.available !== 'boolean') {
+      throw new ApiError(400, 'Send available: true or false.');
+    }
+    const item = updateMenuItem(toId(req.params.id), { available: req.body.available });
+    if (!item) throw new ApiError(404, 'Menu item not found.');
+    broadcast('menu', { itemId: item.id, available: item.available });
+    res.json({ item });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// --- Public config for the customer menu ----------------------------------
+// Guests need the payee UPI ID and the review link to render the bill screen;
+// nothing else from settings is exposed.
+app.get('/api/public/config', (_req, res) => {
+  const settings = readSettings();
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    restaurantName: 'Saffron & Sage',
+    upiId: settings.upiId,
+    googleReviewUrl: settings.googleReviewUrl,
+    gstPercent: 5,
+  });
+});
+
+// --- Tables ---------------------------------------------------------------
+app.get('/api/tables', (req, res, next) => {
+  try {
+    const session = getSession(req, res);
+    const { start, end } = resolveDay(req.query.date);
+    const includeInactive = req.query.all === '1' && session?.role === 'owner';
+    const tables = listTablesWithStats(start, end, { includeInactive });
+
+    res.set('Cache-Control', 'no-store');
+    // The customer menu is public, so guests get the picker data only —
+    // occupancy and takings stay behind the PIN.
+    res.json({
+      tables: session
+        ? tables
+        : tables.map(({ tableCode, label, seats, isActive }) => ({
+            tableCode,
+            label,
+            seats,
+            isActive,
+          })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/tables', requireApi('owner'), (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    const code = normaliseTableCode(body.tableCode ?? body.code);
+    if (!/^[A-Z0-9][A-Z0-9\- ]{0,11}$/.test(code)) {
+      throw new ApiError(400, 'Table code should be 1-12 letters or digits, like T9.');
+    }
+    if (getTableByCode(code)) throw new ApiError(409, `Table ${code} already exists.`);
+
+    const seats = body.seats === undefined ? 4 : Number(body.seats);
+    if (!Number.isInteger(seats) || seats < 1 || seats > 40) {
+      throw new ApiError(400, 'Seats must be a whole number between 1 and 40.');
+    }
+
+    let table;
+    try {
+      table = createTable({ tableCode: code, label: cleanText(body.label, 40), seats });
+    } catch (error) {
+      if (String(error?.message ?? '').includes('UNIQUE')) {
+        throw new ApiError(409, `Table ${code} already exists.`);
+      }
+      throw error;
+    }
+
+    broadcast('tables', { tableCode: table.tableCode });
+    res.status(201).json({ table });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch('/api/tables/:id', requireApi('owner'), (req, res, next) => {
+  try {
+    const id = toId(req.params.id);
+    const body = req.body ?? {};
+    const patch = {};
+
+    if (body.label !== undefined) {
+      const label = cleanText(body.label, 40);
+      if (!label) throw new ApiError(400, 'Label cannot be empty.');
+      patch.label = label;
+    }
+    if (body.seats !== undefined) {
+      const seats = Number(body.seats);
+      if (!Number.isInteger(seats) || seats < 1 || seats > 40) {
+        throw new ApiError(400, 'Seats must be a whole number between 1 and 40.');
+      }
+      patch.seats = seats;
+    }
+    if (body.isActive !== undefined) patch.isActive = Boolean(body.isActive);
+    if (!Object.keys(patch).length) throw new ApiError(400, 'Nothing to update.');
+
+    const table = updateTable(id, patch);
+    if (!table) throw new ApiError(404, 'Table not found.');
+    broadcast('tables', { tableCode: table.tableCode });
+    res.json({ table });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// --- Guest self-service: water, waiter, bill -------------------------------
+app.post('/api/service-requests', (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    const code = normaliseTable(body.table);
+    if (!code) throw new ApiError(400, 'Choose your table before calling for service.');
+
+    const section = getTableByCode(code);
+    if (!section) throw new ApiError(400, `Table ${code} is not part of the floor plan.`);
+    if (!section.isActive) {
+      throw new ApiError(409, `Table ${section.tableCode} is not open right now.`);
+    }
+
+    const type = String(body.type ?? body.requestType ?? '').trim().toLowerCase();
+    if (!SERVICE_REQUEST_TYPES[type]) {
+      throw new ApiError(400, 'Pick water, a waiter, or the bill.');
+    }
+
+    const { request, duplicate } = createServiceRequest({
+      tableCode: section.tableCode,
+      requestType: type,
+      note: cleanText(body.note, 200),
+    });
+
+    if (!duplicate) {
+      broadcast('service', { id: request.id, tableCode: request.tableCode, type });
+    }
+    res.set('Cache-Control', 'no-store');
+    res.status(duplicate ? 200 : 201).json({ request, duplicate });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/service-requests', requireApi('owner', 'staff'), (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ requests: listServiceRequests({ status: 'open' }) });
+});
+
+app.patch('/api/service-requests/:id', requireApi('owner', 'staff'), (req, res, next) => {
+  try {
+    if (req.body?.status !== 'resolved') throw new ApiError(400, 'Only resolving a request is supported.');
+    const request = resolveServiceRequest(toId(req.params.id));
+    if (!request) throw new ApiError(404, 'That request is already gone.');
+    broadcast('service', { id: request.id, tableCode: request.tableCode, type: request.type });
+    res.json({ request });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// The running bill for a table, used by the guest's "View & Pay Bill" sheet.
+app.get('/api/tables/:code/bill', (req, res, next) => {
+  try {
+    const bill = getTableBill(req.params.code);
+    if (!bill) throw new ApiError(404, 'That table is not part of the floor plan.');
+    res.set('Cache-Control', 'no-store');
+    res.json({ bill });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// --- Guest feedback -------------------------------------------------------
+app.post('/api/feedback', (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    const rating = Number(body.rating);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      throw new ApiError(400, 'Pick a rating from 1 to 5 stars.');
+    }
+
+    const note = cleanText(body.note, 600);
+    if (rating <= 3 && !note) {
+      throw new ApiError(400, 'Tell us what went wrong so we can fix it.');
+    }
+
+    const code = normaliseTable(body.table) || null;
+    if (code && !getTableByCode(code)) {
+      throw new ApiError(400, `Table ${code} is not part of the floor plan.`);
+    }
+
+    const orderId = body.orderId ? toId(body.orderId) : null;
+    if (orderId && !getOrder(orderId)) throw new ApiError(404, 'Order not found.');
+
+    const name = cleanText(body.name, 80) || null;
+    const phone = normalisePhone(body.phone);
+
+    const feedback = createFeedback({
+      tableCode: code,
+      orderId,
+      rating,
+      note,
+      name,
+      phone,
+    });
+
+    if (name || phone) recordCustomerContact({ name, phone });
+
+    broadcast('feedback', { id: feedback.id, rating });
+    res.set('Cache-Control', 'no-store');
+    res.status(201).json({ feedback, googleReviewUrl: readSettings().googleReviewUrl });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/feedback', requireApi('owner'), (req, res) => {
+  const rating = Number(req.query.rating);
+  const only = Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : null;
+  const all = listFeedback(50);
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    feedback: only ? all.filter((entry) => entry.rating === only) : all,
+    totals: {
+      count: all.length,
+      private: all.filter((entry) => entry.rating <= 3).length,
+      average: all.length
+        ? Math.round((all.reduce((sum, entry) => sum + entry.rating, 0) / all.length) * 10) / 10
+        : null,
+    },
+  });
+});
+
 // --- Orders ---------------------------------------------------------------
 app.get('/api/orders', requireApi('owner', 'staff'), (_req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -258,7 +513,15 @@ app.get('/api/orders/:id', (req, res, next) => {
 app.post('/api/orders', (req, res, next) => {
   try {
     const body = req.body ?? {};
-    const table = normaliseTable(body.table);
+    const code = normaliseTable(body.table);
+    if (!code) throw new ApiError(400, 'Choose your table before placing the order.');
+
+    const section = getTableByCode(code);
+    if (!section) throw new ApiError(400, `Table ${code} is not part of the floor plan.`);
+    if (!section.isActive) {
+      throw new ApiError(409, `Table ${section.tableCode} is not open for orders right now.`);
+    }
+
     const items = priceCart(body.items);
 
     const paymentMethod = normalisePaymentMethod(body.paymentMethod);
@@ -271,7 +534,8 @@ app.post('/api/orders', (req, res, next) => {
     }
 
     const order = createOrder({
-      tableNumber: table,
+      tableNumber: section.tableCode,
+      tableCode: section.tableCode,
       customerName,
       phone,
       whatsappOptIn,
@@ -333,6 +597,8 @@ function publicSettings(settings) {
     webhookUrl: settings.webhookUrl,
     whatsappPhoneNumberId: settings.whatsappPhoneNumberId,
     whatsappTestMode: settings.whatsappTestMode,
+    upiId: settings.upiId,
+    googleReviewUrl: settings.googleReviewUrl,
     hasAccessToken: Boolean(settings.whatsappAccessToken),
     accessTokenPreview: settings.whatsappAccessToken
       ? `••••${settings.whatsappAccessToken.slice(-4)}`
@@ -394,6 +660,32 @@ app.patch('/api/settings', requireApi('owner'), (req, res, next) => {
       patch.whatsappTestMode = Boolean(body.whatsappTestMode);
     }
 
+    if (body.upiId !== undefined) {
+      const upi = String(body.upiId ?? '').trim();
+      if (upi && !/^[A-Za-z0-9._\-]{2,64}@[A-Za-z]{2,32}$/.test(upi)) {
+        throw new ApiError(400, 'UPI ID should look like saffronandsage@upi.');
+      }
+      patch.upiId = upi;
+    }
+
+    if (body.googleReviewUrl !== undefined) {
+      const raw = String(body.googleReviewUrl ?? '').trim();
+      if (raw) {
+        let parsed;
+        try {
+          parsed = new URL(raw);
+        } catch {
+          throw new ApiError(400, 'Enter a valid Google review link.');
+        }
+        if (!['http:', 'https:'].includes(parsed.protocol)) {
+          throw new ApiError(400, 'The review link must start with http:// or https://.');
+        }
+        patch.googleReviewUrl = parsed.toString();
+      } else {
+        patch.googleReviewUrl = '';
+      }
+    }
+
     if (!Object.keys(patch).length) throw new ApiError(400, 'Nothing to update.');
 
     saveSettings(patch);
@@ -408,8 +700,9 @@ app.patch('/api/settings', requireApi('owner'), (req, res, next) => {
 app.get('/api/admin/summary', requireApi('owner'), (req, res, next) => {
   try {
     const { start, end, date } = resolveDay(req.query.date);
+    const table = normaliseTableCode(req.query.table) || null;
     res.set('Cache-Control', 'no-store');
-    res.json({ date, ...getDaySummary(start, end) });
+    res.json({ date, ...getDaySummary(start, end, table) });
   } catch (error) {
     next(error);
   }
@@ -418,13 +711,17 @@ app.get('/api/admin/summary', requireApi('owner'), (req, res, next) => {
 app.get('/api/admin/export.csv', requireApi('owner'), (req, res, next) => {
   try {
     const { start, end, date } = resolveDay(req.query.date);
-    const orders = getOrdersInRange(start, end);
+    const tableFilter = normaliseTableCode(req.query.table) || null;
+    const orders = getOrdersInRange(start, end).filter(
+      (order) => !tableFilter || (order.tableCode ?? order.table) === tableFilter,
+    );
 
     const header = [
       'Order ID',
       'Date',
       'Time',
       'Table',
+      'Table Code',
       'Customer',
       'Phone',
       'WhatsApp Opt-in',
@@ -444,6 +741,7 @@ app.get('/api/admin/export.csv', requireApi('owner'), (req, res, next) => {
         when.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
         when.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
         order.table,
+        order.tableCode ?? order.table,
         order.customerName ?? '',
         order.phone ?? '',
         order.whatsappOptIn ? 'Yes' : 'No',
@@ -465,19 +763,90 @@ app.get('/api/admin/export.csv', requireApi('owner'), (req, res, next) => {
       { items: 0, revenue: 0 },
     );
 
-    const csv = [header, ...rows, [], ['TOTAL', '', '', '', '', '', '', '', totals.items, totals.revenue, '', '', '']]
+    const totalsRow = new Array(header.length).fill('');
+    totalsRow[0] = 'TOTAL';
+    totalsRow[9] = totals.items;
+    totalsRow[10] = totals.revenue;
+
+    const csv = [header, ...rows, [], totalsRow]
       .map((row) => row.map(csvCell).join(','))
       .join('\r\n');
 
     res.set({
       'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': `attachment; filename="sales-${date}.csv"`,
+      'Content-Disposition': `attachment; filename="sales-${date}${tableFilter ? `-${tableFilter}` : ''}.csv"`,
       'Cache-Control': 'no-store',
     });
     res.send(`\uFEFF${csv}`);
   } catch (error) {
     next(error);
   }
+});
+
+// --- Customer CRM ---------------------------------------------------------
+app.get('/api/admin/crm', requireApi('owner'), (_req, res) => {
+  const customers = listCustomers();
+  const spend = customers.reduce((sum, entry) => sum + entry.totalSpend, 0);
+  const visits = customers.reduce((sum, entry) => sum + entry.visits, 0);
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    customers,
+    totals: {
+      customers: customers.length,
+      visits,
+      spend,
+      repeat: customers.filter((entry) => entry.visits > 1).length,
+      averageSpend: customers.length ? Math.round(spend / customers.length) : 0,
+    },
+  });
+});
+
+app.get('/api/admin/crm.csv', requireApi('owner'), (_req, res) => {
+  const customers = listCustomers();
+  const when = (timestamp) =>
+    timestamp
+      ? new Date(timestamp).toLocaleString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '';
+
+  const header = [
+    'Name',
+    'Phone',
+    'Visits',
+    'Total Spend (INR)',
+    'Average Bill (INR)',
+    'Last Order',
+    'First Seen',
+    'Feedback Count',
+    'Average Rating',
+  ];
+
+  const rows = customers.map((entry) => [
+    entry.name ?? '',
+    entry.phone ? `+91 ${entry.phone}` : '',
+    entry.visits,
+    entry.totalSpend,
+    entry.visits ? Math.round(entry.totalSpend / entry.visits) : 0,
+    when(entry.lastOrderAt),
+    when(entry.createdAt),
+    entry.feedbackCount,
+    entry.avgRating ?? '',
+  ]);
+
+  const csv = [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
+  const stamp = new Date().toISOString().slice(0, 10);
+
+  res.set({
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="customer-crm-${stamp}.csv"`,
+    'Cache-Control': 'no-store',
+  });
+  res.send(`\uFEFF${csv}`);
 });
 
 // --- Helpers --------------------------------------------------------------
@@ -497,12 +866,7 @@ function toId(value) {
 }
 
 function normaliseTable(value) {
-  const table = String(value ?? 'T1')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9\- ]/g, '')
-    .slice(0, 12);
-  return table || 'T1';
+  return normaliseTableCode(value ?? '');
 }
 
 function normalisePaymentMethod(value) {
@@ -775,11 +1139,13 @@ app.use((error, _req, res, _next) => {
   res.status(status).json({ error: error.message || 'Something went wrong.' });
 });
 
-const server = app.listen(PORT,'0.0.0.0', () => {
-  const base = `http://${HOST}:${PORT}`;
+const server = app.listen(PORT, HOST, () => {
+  const displayHost = HOST === '0.0.0.0' ? '127.0.0.1' : HOST;
+  const base = `http://${displayHost}:${PORT}`;
   console.log('');
   console.log('  Saffron & Sage — Restaurant Order & Kitchen Automation');
   console.log('  ----------------------------------------------------');
+  console.log(`  Listening       ${HOST}:${PORT}`);
   console.log(`  Customer menu   ${base}/menu?table=T1`);
   console.log(`  Kitchen board   ${base}/kitchen`);
   console.log(`  Owner summary   ${base}/admin`);
@@ -805,5 +1171,3 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     });
   });
 }
-
-//Bind server to 0.0.0.0

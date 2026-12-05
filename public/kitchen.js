@@ -22,11 +22,17 @@ const NEXT_ACTION = {
 const state = {
   orders: [],
   menu: [],
+  tables: [],
+  requests: [],
+  filter: '',
+  filterSignature: '',
   tab: 'live',
   seen: new Set(),
   firstLoad: true,
   loading: false,
   lastErrorAt: 0,
+  availabilityOpen: false,
+  seenRequests: new Set(),
 };
 
 function escapeHtml(value) {
@@ -56,6 +62,209 @@ function timeOf(timestamp) {
   });
 }
 
+// --- Guest service requests ------------------------------------------------
+async function loadRequests() {
+  try {
+    const res = await apiFetch('/api/service-requests');
+    if (!res.ok) return;
+    const data = await res.json();
+    state.requests = data.requests ?? [];
+    renderRequests();
+  } catch {
+    /* the next poll retries */
+  }
+}
+
+function waitingFor(timestamp) {
+  const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000));
+  return minutes < 1 ? 'just now' : `${minutes} min`;
+}
+
+function renderRequests() {
+  const section = $('#service-alerts');
+  const list = $('#alert-list');
+  const fresh = new Set();
+  for (const request of state.requests) {
+    if (!state.seenRequests.has(request.id)) fresh.add(request.id);
+    state.seenRequests.add(request.id);
+  }
+
+  section.hidden = state.requests.length === 0;
+  $('#alerts-count').textContent = `${state.requests.length} open`;
+
+  if (!state.requests.length) {
+    list.innerHTML = '';
+    return;
+  }
+
+  list.innerHTML = state.requests
+    .map(
+      (request) => `
+        <article class="alert-banner ${request.type} ${fresh.has(request.id) ? 'fresh' : ''}" data-request="${request.id}">
+          <span class="alert-table">${escapeHtml(request.tableCode)}</span>
+          <div class="alert-body">
+            <p class="alert-label">Table ${escapeHtml(request.tableCode)} — ${escapeHtml(request.label)}</p>
+            <p class="alert-meta">Waiting ${waitingFor(request.createdAt)} · ${timeOf(request.createdAt)}</p>
+          </div>
+          <button class="btn sm dark" type="button" data-resolve="${request.id}">Mark Done</button>
+        </article>`,
+    )
+    .join('');
+}
+
+async function resolveRequest(id) {
+  try {
+    const res = await apiFetch(`/api/service-requests/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'resolved' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not close that request.');
+    toast(`Table ${data.request.tableCode} request completed`);
+    await loadRequests();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+// --- In stock / sold out drawer -------------------------------------------
+async function loadAvailability() {
+  try {
+    const res = await apiFetch('/api/menu');
+    if (!res.ok) return;
+    const data = await res.json();
+    state.menu = data.items ?? [];
+    renderAvailability(data.categories ?? []);
+  } catch {
+    $('#availability-list').innerHTML = '<span class="muted small">Could not load the menu.</span>';
+  }
+}
+
+function renderAvailability(categories = null) {
+  const soldOut = state.menu.filter((item) => !item.available).length;
+  $('#availability-status').textContent = soldOut
+    ? `${soldOut} sold out`
+    : `${state.menu.length} in stock`;
+  $('#availability-status').className = `chip ${soldOut ? 'unpaid' : 'paid'}`;
+
+  if (!state.availabilityOpen) return;
+
+  const order = categories ?? [...new Set(state.menu.map((item) => item.category))];
+  const groups = order
+    .map((category) => ({
+      category,
+      items: state.menu.filter((item) => item.category === category),
+    }))
+    .filter((group) => group.items.length);
+
+  $('#availability-list').innerHTML = groups
+    .map(
+      (group) => `
+        <div class="availability-group">
+          <p class="eyebrow">${escapeHtml(group.category)}</p>
+          ${group.items
+            .map(
+              (item) => `
+              <div class="availability-row ${item.available ? '' : 'is-out'}">
+                <span class="availability-name">${escapeHtml(item.emoji)} ${escapeHtml(item.name)}</span>
+                <button class="switch" type="button" role="switch"
+                  aria-checked="${item.available}"
+                  aria-label="Mark ${escapeHtml(item.name)} ${item.available ? 'sold out' : 'in stock'}"
+                  data-availability="${item.id}"></button>
+                <span class="availability ${item.available ? 'on' : ''}">${item.available ? 'In stock' : 'Sold Out'}</span>
+              </div>`,
+            )
+            .join('')}
+        </div>`,
+    )
+    .join('');
+}
+
+async function toggleDishAvailability(id) {
+  const item = state.menu.find((entry) => entry.id === id);
+  if (!item) return;
+
+  try {
+    const res = await apiFetch(`/api/menu/${id}/availability`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ available: !item.available }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not update the dish.');
+    item.available = data.item.available;
+    renderAvailability();
+    toast(`${data.item.name} is ${data.item.available ? 'back in stock' : 'sold out'}`);
+  } catch (error) {
+    toast(error.message, true);
+    await loadAvailability();
+  }
+}
+
+// --- Live tables overview --------------------------------------------------
+function visibleOrders() {
+  if (!state.filter) return state.orders;
+  return state.orders.filter((order) => (order.tableCode ?? order.table) === state.filter);
+}
+
+async function loadTables() {
+  try {
+    const res = await apiFetch('/api/tables');
+    if (!res.ok) return;
+    const data = await res.json();
+    state.tables = (data.tables ?? []).filter((table) => table.isActive !== false);
+    renderTables();
+    renderTableFilter();
+  } catch {
+    /* the board keeps its last known state; the next poll retries */
+  }
+}
+
+function renderTables() {
+  const tiles = $('#table-tiles');
+  if (!state.tables.length) {
+    tiles.innerHTML = '<span class="muted small">No active tables yet.</span>';
+    $('#tables-status').textContent = 'No tables';
+    return;
+  }
+
+  const busy = state.tables.filter((table) => table.activeOrders > 0).length;
+  $('#tables-status').textContent = `${state.tables.length - busy} free · ${busy} occupied`;
+
+  tiles.innerHTML = state.tables
+    .map(
+      (table) => `
+        <div class="table-tile ${table.activeOrders > 0 ? 'is-occupied' : 'is-free'}">
+          <span class="table-tile-code">${escapeHtml(table.tableCode)}</span>
+          <span class="table-tile-meta">${
+            table.activeOrders > 0
+              ? `${table.activeOrders} active order${table.activeOrders === 1 ? '' : 's'}`
+              : 'Free'
+          }</span>
+        </div>`,
+    )
+    .join('');
+}
+
+function renderTableFilter() {
+  const select = $('#table-filter');
+  const codes = state.tables.map((table) => table.tableCode);
+  if (state.filter && !codes.includes(state.filter)) state.filter = '';
+
+  // Rebuild only when the floor plan changes, so the 3s poll never closes an
+  // open dropdown under the user's fingers.
+  const signature = codes.join(',');
+  if (state.filterSignature !== signature) {
+    state.filterSignature = signature;
+    select.innerHTML = [
+      '<option value="">All tables</option>',
+      ...codes.map((code) => `<option value="${escapeHtml(code)}">${escapeHtml(code)}</option>`),
+    ].join('');
+  }
+  select.value = state.filter;
+}
+
 // --- Live orders ----------------------------------------------------------
 async function loadOrders() {
   if (state.loading) return;
@@ -66,8 +275,9 @@ async function loadOrders() {
     const data = await res.json();
     state.orders = data.orders ?? [];
     renderBoard();
-    $('#live-count').textContent = state.orders.length;
+    $('#live-count').textContent = visibleOrders().length;
     $('#board-foot').textContent = `Auto-refreshing every 3 seconds · Updated ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+    loadTables();
   } catch {
     const now = Date.now();
     if (now - state.lastErrorAt > 12000) {
@@ -89,8 +299,10 @@ function renderBoard() {
   for (const order of state.orders) state.seen.add(order.id);
   state.firstLoad = false;
 
+  const shown = visibleOrders();
+
   $('#board').innerHTML = COLUMNS.map((column) => {
-    const orders = state.orders.filter((order) => order.status === column.status);
+    const orders = shown.filter((order) => order.status === column.status);
     return `
       <section class="column ${column.key}">
         <div class="column-head">
@@ -114,12 +326,14 @@ function orderCard(order, isFresh) {
 
   return `
     <article class="order-card ${isFresh ? 'fresh' : ''}" data-order="${order.id}">
+      <div class="order-card-top">
+        <span class="order-table-badge">${escapeHtml(order.tableCode ?? order.table)}</span>
+      </div>
       <div class="order-head">
         <div>
           <p class="order-number">#${order.orderNumber}</p>
           <p class="order-table">${timeOf(order.createdAt)} · ${escapeHtml(order.customerName ?? 'Walk-in guest')}</p>
         </div>
-        <span class="table-pill">Table ${escapeHtml(order.table)}</span>
       </div>
 
       <ul class="order-items">
@@ -321,6 +535,12 @@ document.querySelectorAll('.dash-tab').forEach((tab) => {
   });
 });
 
+$('#table-filter').addEventListener('change', (event) => {
+  state.filter = event.target.value;
+  renderBoard();
+  $('#live-count').textContent = visibleOrders().length;
+});
+
 $('#board').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-action]');
   if (!button) return;
@@ -355,6 +575,28 @@ $('#manager-list').addEventListener('keydown', (event) => {
   savePrice(Number(row.dataset.id), input.value);
 });
 
+$('#alert-list').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-resolve]');
+  if (!button) return;
+  button.disabled = true;
+  resolveRequest(Number(button.dataset.resolve));
+});
+
+$('#availability-toggle').addEventListener('click', async () => {
+  state.availabilityOpen = !state.availabilityOpen;
+  $('#availability-toggle').setAttribute('aria-expanded', String(state.availabilityOpen));
+  $('#availability-body').hidden = !state.availabilityOpen;
+  if (state.availabilityOpen) {
+    if (!state.menu.length) await loadAvailability();
+    else renderAvailability();
+  }
+});
+
+$('#availability-list').addEventListener('click', (event) => {
+  const toggle = event.target.closest('[data-availability]');
+  if (toggle) toggleDishAvailability(Number(toggle.dataset.availability));
+});
+
 $('#add-item-form').addEventListener('submit', addItem);
 
 function tickClock() {
@@ -365,8 +607,11 @@ function connectStream() {
   if (!('EventSource' in window)) return;
   const source = new EventSource('/api/events');
   source.addEventListener('orders', () => loadOrders());
+  source.addEventListener('tables', () => loadTables());
+  source.addEventListener('service', () => loadRequests());
   source.addEventListener('menu', () => {
     if (state.tab === 'menu') loadManager();
+    if (state.availabilityOpen) loadAvailability();
   });
 }
 
@@ -388,13 +633,20 @@ async function init() {
   }
 
   loadOrders();
+  loadRequests();
   setInterval(() => {
     if (document.visibilityState === 'visible') loadOrders();
   }, 3000);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') loadRequests();
+  }, 8000);
   connectStream();
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') loadOrders();
+    if (document.visibilityState === 'visible') {
+      loadOrders();
+      loadRequests();
+    }
   });
 }
 
