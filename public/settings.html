@@ -165,7 +165,139 @@
             <button class="btn" type="submit">Save payment &amp; review settings</button>
           </form>
         </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Security</p>
+              <h2>Daily passcode &amp; door PINs</h2>
+            </div>
+            <span class="chip subtle" id="passcode-state">4590</span>
+          </div>
+          <p class="muted small panel-copy">
+            Guests type the 4-digit passcode once per visit before ordering or calling a waiter, so
+            prank orders from outside never reach the kitchen. Write today's code on the counter
+            and the table stands — the owner dashboard always shows it.
+          </p>
+          <form id="passcode-form" novalidate>
+            <label class="field">
+              <span>Today's table passcode</span>
+              <input
+                id="table-passcode"
+                class="code-input"
+                inputmode="numeric"
+                maxlength="4"
+                autocomplete="off"
+                placeholder="4590"
+              />
+            </label>
+            <button class="btn" type="submit">Save passcode</button>
+          </form>
+
+          <hr class="panel-divider" />
+
+          <p class="muted small panel-copy">
+            Change the owner and staff PINs here — the current owner PIN confirms the change. After
+            five wrong PINs at the login screen, signing in pauses for five minutes.
+          </p>
+          <form id="pin-form" novalidate>
+            <label class="field">
+              <span>Current owner PIN</span>
+              <input
+                id="current-pin"
+                type="password"
+                inputmode="numeric"
+                maxlength="8"
+                autocomplete="current-password"
+              />
+            </label>
+            <div class="field-row">
+              <label class="field">
+                <span>New owner PIN (optional)</span>
+                <input
+                  id="new-owner-pin"
+                  type="password"
+                  inputmode="numeric"
+                  maxlength="8"
+                  autocomplete="new-password"
+                />
+              </label>
+              <label class="field">
+                <span>New staff PIN (optional)</span>
+                <input
+                  id="new-staff-pin"
+                  type="password"
+                  inputmode="numeric"
+                  maxlength="8"
+                  autocomplete="new-password"
+                />
+              </label>
+            </div>
+            <p class="field-hint" id="pin-hint">PINs are 4–8 digits and must be different.</p>
+            <p class="form-error" id="pin-error" hidden></p>
+            <button class="btn" type="submit">Update PINs</button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Taxes</p>
+              <h2>CGST &amp; SGST on the bill</h2>
+            </div>
+            <span class="chip subtle" id="tax-state">5% total</span>
+          </div>
+          <p class="muted small panel-copy">
+            Menu prices are treated as tax-inclusive. These rates are carved out of every table
+            bill and drive the amount in the UPI QR. Use 2.5% + 2.5% for a regular GST restaurant,
+            or 0% + 0% for composition billing.
+          </p>
+          <form id="tax-form" novalidate>
+            <div class="field-row">
+              <label class="field">
+                <span>CGST %</span>
+                <input id="cgst-percent" type="number" min="0" max="28" step="0.5" />
+              </label>
+              <label class="field">
+                <span>SGST %</span>
+                <input id="sgst-percent" type="number" min="0" max="28" step="0.5" />
+              </label>
+            </div>
+            <button class="btn" type="submit">Save tax rates</button>
+          </form>
+        </section>
       </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">Data</p>
+            <h2>Backup &amp; restore</h2>
+          </div>
+          <span class="chip subtle" id="storage-state">SQLite file</span>
+        </div>
+        <p class="muted small panel-copy">
+          Download a full JSON backup of the menu, tables, settings, orders and customer records —
+          keep it safe before a redeploy. A restore replaces everything with the file's contents;
+          PIN hashes and the WhatsApp token stay on this device.
+        </p>
+        <div class="backup-actions">
+          <a class="btn" id="backup-download" href="/api/admin/backup" download>
+            ⬇ Export Full Database Backup (JSON)
+          </a>
+          <label class="btn ghost file-btn">
+            Choose backup file
+            <input type="file" id="restore-file" accept="application/json,.json" hidden />
+          </label>
+          <button class="btn ghost" id="restore-btn" type="button" disabled>Restore Backup (JSON)</button>
+        </div>
+        <p class="field-hint" id="restore-hint">No file chosen yet.</p>
+        <p class="form-error" id="restore-error" hidden></p>
+        <p class="field-hint" id="storage-hint">
+          Set the <code>DATABASE_URL</code> environment variable to mirror every change to
+          PostgreSQL (Supabase / Render), so a free-tier restart restores the data automatically.
+        </p>
+      </section>
 
       <section class="panel">
         <div class="panel-head">

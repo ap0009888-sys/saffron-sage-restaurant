@@ -77,6 +77,19 @@ function renderForm(data) {
   $('#review-url').value = settings.googleReviewUrl;
   $('#pay-state').textContent = settings.upiId ? 'UPI ready' : 'No UPI ID';
   $('#pay-state').className = `chip ${settings.upiId ? 'paid' : 'unpaid'}`;
+
+  $('#table-passcode').value = settings.tablePasscode;
+  $('#passcode-state').textContent = settings.tablePasscode || '—';
+
+  $('#cgst-percent').value = settings.cgstPercent;
+  $('#sgst-percent').value = settings.sgstPercent;
+  const taxTotal = Math.round((settings.cgstPercent + settings.sgstPercent) * 100) / 100;
+  $('#tax-state').textContent = `${taxTotal}% total`;
+  $('#tax-state').className = `chip ${taxTotal > 0 ? 'paid' : 'subtle'}`;
+
+  const mirror = data.storage?.enabled;
+  $('#storage-state').textContent = mirror ? 'Postgres mirror' : 'SQLite file';
+  $('#storage-state').className = `chip ${mirror ? 'paid' : 'subtle'}`;
 }
 
 function updateWhatsAppBadge() {
@@ -218,6 +231,146 @@ $('#whatsapp-form').addEventListener('submit', async (event) => {
   } catch (error) {
     toast(error.message, true);
   } finally {
+    button.disabled = false;
+  }
+});
+
+$('#passcode-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const code = $('#table-passcode').value.replace(/\D/g, '').slice(0, 4);
+  if (code.length !== 4) {
+    toast('The table passcode must be exactly 4 digits.', true);
+    return;
+  }
+
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = await patchSettings({ tablePasscode: code });
+    renderForm(data);
+    toast(`Table passcode set to ${code} — write it on the counter.`);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#tax-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = await patchSettings({
+      cgstPercent: Number($('#cgst-percent').value),
+      sgstPercent: Number($('#sgst-percent').value),
+    });
+    renderForm(data);
+    toast('Tax rates saved — the next bill and UPI QR use them.');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#pin-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const error = $('#pin-error');
+  error.hidden = true;
+
+  const payload = {
+    currentPin: $('#current-pin').value.trim(),
+    ownerPin: $('#new-owner-pin').value.trim(),
+    staffPin: $('#new-staff-pin').value.trim(),
+  };
+
+  if (!payload.currentPin) {
+    error.textContent = 'Enter the current owner PIN to confirm.';
+    error.hidden = false;
+    return;
+  }
+  if (!payload.ownerPin && !payload.staffPin) {
+    error.textContent = 'Enter a new owner PIN, a new staff PIN, or both.';
+    error.hidden = false;
+    return;
+  }
+
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const res = await apiFetch('/api/auth/pins', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not update the PINs.');
+
+    event.currentTarget.reset();
+    toast(`Updated: ${data.changed.map((role) => `${role} PIN`).join(' and ')}.`);
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// --- Backup & restore -----------------------------------------------------
+let backupPayload = null;
+
+$('#restore-file').addEventListener('change', async (event) => {
+  const file = event.target.files?.[0];
+  backupPayload = null;
+  $('#restore-btn').disabled = true;
+  $('#restore-error').hidden = true;
+
+  if (!file) {
+    $('#restore-hint').textContent = 'No file chosen yet.';
+    return;
+  }
+
+  try {
+    backupPayload = JSON.parse(await file.text());
+    $('#restore-hint').textContent = `${file.name} · ${(file.size / 1024).toFixed(1)} KB ready to restore.`;
+    $('#restore-btn').disabled = false;
+  } catch {
+    $('#restore-hint').textContent = 'That file is not valid JSON.';
+  }
+});
+
+$('#restore-btn').addEventListener('click', async () => {
+  if (!backupPayload) return;
+  const confirmed = window.confirm(
+    'Restore this backup? The menu, tables, orders and customer records on this device will be replaced with the file’s contents.',
+  );
+  if (!confirmed) return;
+
+  const button = $('#restore-btn');
+  const error = $('#restore-error');
+  button.disabled = true;
+  error.hidden = true;
+
+  try {
+    const res = await apiFetch('/api/admin/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup: backupPayload }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not restore that file.');
+
+    const counts = data.restored ?? {};
+    toast(
+      `Restored ${counts.menu_items ?? 0} dishes, ${counts.orders ?? 0} orders and ${counts.customers ?? 0} guests.`,
+    );
+    backupPayload = null;
+    $('#restore-hint').textContent = 'Restore complete — reload to see the restored data.';
+    await loadAll();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
     button.disabled = false;
   }
 });

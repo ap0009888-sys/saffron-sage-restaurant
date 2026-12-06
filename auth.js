@@ -9,7 +9,10 @@ const DEFAULT_PINS = { owner: '2468', staff: '1357' };
 const PIN_SETTING = { owner: 'owner_pin_hash', staff: 'staff_pin_hash' };
 const ENV_VAR = { owner: 'OWNER_PIN', staff: 'STAFF_PIN' };
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;
-const MAX_LOGIN_ATTEMPTS = 8;
+const MAX_LOGIN_ATTEMPTS = 5;
+// After the fifth wrong PIN the counter locks for this long instead of only
+// until the rolling window expires.
+const LOGIN_COOLDOWN_MS = 5 * 60 * 1000;
 
 const requestedMinutes = Number(process.env.SESSION_TIMEOUT_MINUTES);
 const sessionMinutes =
@@ -64,6 +67,21 @@ export function configurePins() {
       writeSetting(PIN_SETTING[role], hashPin(DEFAULT_PINS[role]));
     }
   }
+}
+
+export function isValidPin(pin) {
+  return PIN_PATTERN.test(String(pin ?? '').trim());
+}
+
+/** The PIN can be forced from the environment, in which case the DB copy is ignored. */
+export function pinManagedByEnv(role) {
+  return Boolean(String(process.env[ENV_VAR[role]] ?? '').trim());
+}
+
+export function setPin(role, pin) {
+  if (!['owner', 'staff'].includes(role)) throw new Error('Unknown role.');
+  if (!isValidPin(pin)) throw new Error('PINs must be 4 to 8 digits.');
+  writeSetting(PIN_SETTING[role], hashPin(String(pin).trim()));
 }
 
 export function roleForPin(pin) {
@@ -211,6 +229,12 @@ export function loginRetryAfterMs(ip) {
   return entry.count >= MAX_LOGIN_ATTEMPTS ? entry.resetAt - Date.now() : 0;
 }
 
+export function loginAttemptsLeft(ip) {
+  const entry = attempts.get(ip);
+  if (!entry || entry.resetAt <= Date.now()) return MAX_LOGIN_ATTEMPTS;
+  return Math.max(0, MAX_LOGIN_ATTEMPTS - entry.count);
+}
+
 export function recordFailedLogin(ip) {
   const now = Date.now();
   const entry = attempts.get(ip);
@@ -219,6 +243,9 @@ export function recordFailedLogin(ip) {
     return;
   }
   entry.count += 1;
+  if (entry.count >= MAX_LOGIN_ATTEMPTS) {
+    entry.resetAt = now + LOGIN_COOLDOWN_MS;
+  }
 }
 
 export function clearLoginAttempts(ip) {

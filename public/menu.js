@@ -23,7 +23,13 @@ const state = {
   tables: [],
   currentOrder: null,
   pollTimer: null,
-  config: { upiId: 'saffronandsage@upi', googleReviewUrl: '' },
+  config: {
+    upiId: 'saffronandsage@upi',
+    googleReviewUrl: '',
+    cgstPercent: 2.5,
+    sgstPercent: 2.5,
+    passcodeRequired: true,
+  },
   bill: null,
   split: 1,
   rating: 0,
@@ -143,6 +149,87 @@ function toast(message, isError = false) {
   toast.timer = setTimeout(() => {
     el.hidden = true;
   }, 3600);
+}
+
+// --- Daily table passcode --------------------------------------------------
+// The code lives in sessionStorage so a table orders two rounds without typing
+// it twice, but a new browser session asks again.
+const PASSCODE_KEY = 'ss-table-passcode';
+let passcodePrompt = null;
+
+function storedPasscode() {
+  try {
+    return sessionStorage.getItem(PASSCODE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function storePasscode(code) {
+  try {
+    sessionStorage.setItem(PASSCODE_KEY, code);
+  } catch {
+    /* private mode — the guest simply types it again next round */
+  }
+}
+
+function forgetPasscode() {
+  try {
+    sessionStorage.removeItem(PASSCODE_KEY);
+  } catch {
+    /* nothing stored */
+  }
+}
+
+function askPasscode(message = '') {
+  const error = $('#passcode-error');
+  error.textContent = message;
+  error.hidden = !message;
+  $('#passcode-input').value = '';
+  $('#passcode-modal').hidden = false;
+  document.body.style.overflow = 'hidden';
+  setTimeout(() => $('#passcode-input').focus(), 60);
+
+  return new Promise((resolve) => {
+    passcodePrompt = { resolve };
+  });
+}
+
+function closePasscodeModal() {
+  $('#passcode-modal').hidden = true;
+  if ($('#checkout').hidden && $('#bill-modal').hidden) document.body.style.overflow = '';
+  const pending = passcodePrompt;
+  passcodePrompt = null;
+  pending?.resolve('');
+}
+
+async function ensurePasscode(message) {
+  if (state.config.passcodeRequired === false) return '';
+  const existing = storedPasscode();
+  if (existing) return existing;
+  return askPasscode(message);
+}
+
+// Every guest write goes through here: it attaches the passcode, and a changed
+// code clears the cached one so the next attempt prompts again.
+async function guestPost(url, payload, message) {
+  const passcode = await ensurePasscode(message);
+  if (!passcode) return { cancelled: true };
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, passcode }),
+  });
+  const data = await res.json().catch(() => ({}));
+
+  if (res.status === 403 && data.passcode) {
+    forgetPasscode();
+    throw new Error(data.error || 'Ask your server for today’s table passcode.');
+  }
+  if (!res.ok) throw new Error(data.error || 'Could not reach the counter.');
+
+  return { data, cancelled: false };
 }
 
 function cartTotals() {
@@ -413,20 +500,20 @@ async function submitOrder(event) {
   button.textContent = 'Placing order…';
 
   try {
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const { data, cancelled } = await guestPost(
+      '/api/orders',
+      {
         table: state.table,
         items: lines.map(({ item, qty }) => ({ id: item.id, qty })),
         customerName: $('#customer-name').value.trim(),
         phone: $('#customer-phone').value.trim(),
+        note: $('#order-note').value.trim(),
         // No payment choice up front — guests settle at the table via the bill.
         paymentMethod: 'Cash',
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not place the order. Please try again.');
+      },
+      'Ordering needs today’s 4-digit table passcode.',
+    );
+    if (cancelled) return;
 
     state.cart.clear();
     updateCartBar();
@@ -522,13 +609,12 @@ async function requestService(type) {
 
   state.serviceBusy = true;
   try {
-    const res = await fetch('/api/service-requests', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ table: state.table, type }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not reach the counter.');
+    const { cancelled } = await guestPost(
+      '/api/service-requests',
+      { table: state.table, type },
+      'Enter the table passcode and we will send someone over.',
+    );
+    if (cancelled) return;
 
     closeServiceMenu();
     if (type === 'bill') {
@@ -603,6 +689,13 @@ function renderBill() {
 
   const payable = bill.dueAmount > 0 ? bill.dueAmount : 0;
   const settled = payable === 0;
+  const cgstPercent = bill.cgstPercent ?? state.config.cgstPercent ?? 2.5;
+  const sgstPercent = bill.sgstPercent ?? state.config.sgstPercent ?? 2.5;
+  const taxLines =
+    bill.taxTotal > 0
+      ? `<div><dt>CGST ${cgstPercent}%</dt><dd>${inr.format(bill.cgst)}</dd></div>
+         <div><dt>SGST ${sgstPercent}%</dt><dd>${inr.format(bill.sgst)}</dd></div>`
+      : '';
 
   ordersWrap.innerHTML = `
     <p class="bill-meta">
@@ -632,8 +725,7 @@ function renderBill() {
 
   totals.innerHTML = `
     <div><dt>Item total</dt><dd>${inr.format(bill.taxableAmount)}</dd></div>
-    <div><dt>CGST 2.5%</dt><dd>${inr.format(bill.cgst)}</dd></div>
-    <div><dt>SGST 2.5%</dt><dd>${inr.format(bill.sgst)}</dd></div>
+    ${taxLines}
     <div class="bill-grand"><dt>Grand total</dt><dd>${inr.format(bill.grandTotal)}</dd></div>
     ${
       bill.paidAmount > 0
@@ -704,13 +796,12 @@ async function askWaiterForQr() {
   const button = $('#ask-waiter');
   button.disabled = true;
   try {
-    const res = await fetch('/api/service-requests', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ table: state.table, type: 'bill' }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not reach the counter.');
+    const { cancelled } = await guestPost(
+      '/api/service-requests',
+      { table: state.table, type: 'bill' },
+      'Enter the table passcode to call a steward.',
+    );
+    if (cancelled) return;
 
     const note = $('#bill-confirm');
     note.hidden = false;
@@ -897,9 +988,35 @@ $('#stars').addEventListener('click', (event) => {
 
 $('#rating-private').addEventListener('submit', submitPrivateFeedback);
 
+$('#passcode-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const code = $('#passcode-input').value.replace(/\D/g, '').slice(0, 4);
+  if (code.length !== 4) {
+    const error = $('#passcode-error');
+    error.textContent = 'The passcode is 4 digits — it is printed on your table stand.';
+    error.hidden = false;
+    return;
+  }
+
+  storePasscode(code);
+  $('#passcode-error').hidden = true;
+  $('#passcode-modal').hidden = true;
+  if ($('#checkout').hidden && $('#bill-modal').hidden) document.body.style.overflow = '';
+
+  const pending = passcodePrompt;
+  passcodePrompt = null;
+  pending?.resolve(code);
+});
+
+$('#close-passcode').addEventListener('click', closePasscodeModal);
+$('#passcode-modal').addEventListener('click', (event) => {
+  if (event.target === $('#passcode-modal')) closePasscodeModal();
+});
+
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
-  if (!$('#bill-modal').hidden) closeBill();
+  if (!$('#passcode-modal').hidden) closePasscodeModal();
+  else if (!$('#bill-modal').hidden) closeBill();
   else if (!$('#checkout').hidden) closeCheckout();
   else closeServiceMenu();
 });

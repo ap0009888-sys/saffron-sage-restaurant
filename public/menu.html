@@ -172,6 +172,18 @@
             </label>
           </div>
 
+          <label class="field">
+            <span>Cooking instructions / spice level (optional)</span>
+            <input
+              type="text"
+              id="order-note"
+              name="note"
+              placeholder="Less spicy, no onion…"
+              maxlength="160"
+            />
+          </label>
+          <p class="field-hint">The kitchen sees this in bold on your ticket.</p>
+
           <div class="upsell" id="upsell" hidden>
             <div class="upsell-head">
               <p class="eyebrow">Complete your meal</p>
@@ -283,6 +295,40 @@
 
           <p class="rating-done" id="rating-done" hidden>Thank you — your feedback reached the owner.</p>
         </section>
+      </div>
+    </div>
+
+    <div class="modal" id="passcode-modal" hidden role="dialog" aria-modal="true" aria-labelledby="passcode-title">
+      <div class="modal-card passcode-card">
+        <div class="sheet-head">
+          <div>
+            <p class="eyebrow">Table check</p>
+            <h2 id="passcode-title">Today's table passcode</h2>
+          </div>
+          <button class="icon-btn" id="close-passcode" type="button" aria-label="Close">✕</button>
+        </div>
+
+        <p class="muted small passcode-copy">
+          Ask your server for the 4-digit code on your table stand. You only enter it once per
+          visit — it keeps prank orders from outside the restaurant out of the kitchen.
+        </p>
+
+        <form id="passcode-form" novalidate>
+          <label class="field">
+            <span>4-digit table passcode</span>
+            <input
+              id="passcode-input"
+              class="code-input"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="4"
+              placeholder="4590"
+              aria-describedby="passcode-error"
+            />
+          </label>
+          <p class="form-error" id="passcode-error" hidden></p>
+          <button class="btn full" type="submit">Unlock ordering</button>
+        </form>
       </div>
     </div>
 

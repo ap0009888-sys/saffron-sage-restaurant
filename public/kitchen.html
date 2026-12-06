@@ -20,6 +20,9 @@
           <span class="live-pill"><span class="pulse" aria-hidden="true"></span>Live</span>
         </div>
         <div class="dash-actions">
+          <button class="btn sound-toggle" id="sound-toggle" type="button" aria-pressed="false">
+            🔔 Enable Audio
+          </button>
           <span class="clock" id="clock">--:--:--</span>
           <span class="role-pill" data-role-pill>Signed in</span>
           <a class="btn ghost sm" href="/menu?table=T1" target="_blank" rel="noopener">Customer menu</a>
@@ -37,6 +40,17 @@
         </button>
       </div>
     </header>
+
+    <div class="flash-banner" id="flash-banner" role="status" aria-live="assertive" hidden>
+      <span class="flash-icon" id="flash-icon" aria-hidden="true">🍽️</span>
+      <div class="flash-copy">
+        <p class="flash-title" id="flash-title"></p>
+        <p class="flash-detail" id="flash-detail" hidden></p>
+      </div>
+      <button class="flash-close" id="flash-close" type="button" aria-label="Dismiss alert">
+        ✕
+      </button>
+    </div>
 
     <main>
       <section id="tab-live" class="tab-panel">

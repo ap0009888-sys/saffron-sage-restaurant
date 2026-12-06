@@ -1,4 +1,5 @@
 import { apiFetch, applySession, loadSession, redirectToLogin, wireLogout } from './session.js';
+import { flashBanner, playChime, wireSoundAlerts } from './alerts.js';
 import { qrSvg } from './qr.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -98,6 +99,11 @@ function render(data) {
   $('#kpi-upi').textContent = inr.format(data.upi.amount);
   $('#kpi-upi-note').textContent = `${data.upi.orders} ${data.upi.orders === 1 ? 'order' : 'orders'} paid by UPI`;
 
+  const ops = data.ops ?? {};
+  if (ops.tablePasscode !== undefined) {
+    $('#passcode-value').textContent = ops.tablePasscode || '— — — —';
+  }
+
   const csv = $('#download-csv');
   const query = `date=${encodeURIComponent(data.date)}${data.table ? `&table=${encodeURIComponent(data.table)}` : ''}`;
   csv.href = `/api/admin/export.csv?${query}`;
@@ -195,16 +201,37 @@ function waitingFor(timestamp) {
   return minutes < 1 ? 'waiting just now' : `waiting ${minutes} min`;
 }
 
-async function loadServiceRequests() {
+async function loadServiceRequests({ announce = false } = {}) {
+  const before = new Set(state.requests.map((request) => request.id));
   try {
     const res = await apiFetch('/api/service-requests');
     if (!res.ok) throw new Error('Could not load service requests.');
     const data = await res.json();
     state.requests = data.requests ?? [];
     renderServiceRequests();
+
+    if (announce) {
+      const fresh = state.requests.filter((request) => !before.has(request.id));
+      if (fresh.length) announceServiceRequests(fresh);
+    }
   } catch (error) {
     $('#service-request-list').innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
   }
+}
+
+// Water, waiter and bill calls get a triple chime — deliberately different from
+// the kitchen's double chime.
+function announceServiceRequests(fresh) {
+  const latest = fresh[fresh.length - 1];
+  playChime('service');
+  flashBanner({
+    title: `Table ${latest.tableCode} — ${latest.label}`,
+    detail:
+      fresh.length > 1
+        ? `${fresh.length} new service requests waiting in Table Service`
+        : 'Open the Table Service tab to mark it done',
+    tone: 'service',
+  });
 }
 
 function renderServiceRequests() {
@@ -667,6 +694,7 @@ async function refresh() {
 }
 
 async function init() {
+  wireSoundAlerts();
   const session = await loadSession();
   if (!session) {
     redirectToLogin();
@@ -682,7 +710,9 @@ async function init() {
 
   // Guest taps arrive instantly; the 15s refresh is only a safety net.
   if ('EventSource' in window) {
-    new EventSource('/api/events').addEventListener('service', () => loadServiceRequests());
+    new EventSource('/api/events').addEventListener('service', () =>
+      loadServiceRequests({ announce: true }),
+    );
   }
 }
 

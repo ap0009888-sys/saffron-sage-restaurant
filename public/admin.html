@@ -19,6 +19,9 @@
           </div>
         </div>
         <div class="dash-actions">
+          <button class="btn sound-toggle" id="sound-toggle" type="button" aria-pressed="false">
+            🔔 Enable Audio
+          </button>
           <span class="date-pill" id="report-date">Today</span>
           <span class="role-pill" data-role-pill>Signed in</span>
           <a class="btn ghost sm" href="/kitchen">Kitchen board</a>
@@ -27,6 +30,18 @@
           <button class="btn ghost sm" id="logout-btn" type="button">Log out</button>
         </div>
       </div>
+      <div class="passcode-strip" id="passcode-strip">
+        <div class="passcode-value-wrap">
+          <p class="eyebrow">Today's table passcode</p>
+          <p class="passcode-value" id="passcode-value">— — — —</p>
+        </div>
+        <p class="passcode-note">
+          Guests type this once on the QR menu before ordering or calling a waiter. Write it on the
+          counter and the table stands each morning — it keeps prank orders out of the kitchen.
+        </p>
+        <a class="btn ghost sm" href="/settings">Change in Settings</a>
+      </div>
+
       <div class="dash-tabs" role="tablist" aria-label="Owner sections">
         <button class="dash-tab active" type="button" data-tab="summary" role="tab" aria-selected="true">
           Daily summary
@@ -45,6 +60,17 @@
         </button>
       </div>
     </header>
+
+    <div class="flash-banner" id="flash-banner" role="status" aria-live="assertive" hidden>
+      <span class="flash-icon" id="flash-icon" aria-hidden="true">🛎️</span>
+      <div class="flash-copy">
+        <p class="flash-title" id="flash-title"></p>
+        <p class="flash-detail" id="flash-detail" hidden></p>
+      </div>
+      <button class="flash-close" id="flash-close" type="button" aria-label="Dismiss alert">
+        ✕
+      </button>
+    </div>
 
     <main class="admin-main">
       <section id="tab-summary" class="panel-stack">

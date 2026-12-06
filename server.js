@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,6 +6,7 @@ import {
   CATEGORIES,
   ORDER_STATUSES,
   SERVICE_REQUEST_TYPES,
+  SNAPSHOT_VERSION,
   addAutomationLog,
   addWhatsAppMessage,
   createFeedback,
@@ -13,6 +15,8 @@ import {
   createServiceRequest,
   createTable,
   db,
+  ensureSettingDefaults,
+  exportSnapshot,
   getDaySummary,
   getOrder,
   getOrdersInRange,
@@ -25,6 +29,7 @@ import {
   listMenuItems,
   listServiceRequests,
   listTablesWithStats,
+  importSnapshot,
   listWhatsAppMessages,
   normaliseTableCode,
   readSettings,
@@ -43,13 +48,18 @@ import {
   createSession,
   endSession,
   getSession,
+  isValidPin,
+  loginAttemptsLeft,
   loginRetryAfterMs,
+  pinManagedByEnv,
   recordFailedLogin,
   requireApi,
   requirePage,
   roleForPin,
+  setPin,
   setSessionCookie,
 } from './auth.js';
+import { mirrorEnabled, mirrorStatus, restoreFromMirror, scheduleMirror } from './store.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -59,13 +69,68 @@ const HOST = process.env.HOST || '0.0.0.0';
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '200kb' }));
+// A JSON backup restore can carry a year of orders, so the body limit is roomy.
+app.use(express.json({ limit: '4mb' }));
 configurePins();
 
 class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, extra = null) {
     super(message);
     this.status = status;
+    this.extra = extra;
+  }
+}
+
+// --- Guest throttling ------------------------------------------------------
+// 10 writes a minute per IP is plenty for a table ordering rounds and still
+// stops a single phone from flooding the kitchen.
+const GUEST_WINDOW_MS = 60 * 1000;
+const GUEST_MAX_WRITES = 10;
+const guestBuckets = new Map();
+
+function guestRateLimit(req, res, next) {
+  const now = Date.now();
+  const key = `${req.method}:${clientIp(req)}`;
+  let bucket = guestBuckets.get(key);
+
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 0, resetAt: now + GUEST_WINDOW_MS };
+    guestBuckets.set(key, bucket);
+    if (guestBuckets.size > 2000) {
+      for (const [entryKey, entry] of guestBuckets) {
+        if (entry.resetAt <= now) guestBuckets.delete(entryKey);
+      }
+    }
+  }
+
+  bucket.count += 1;
+  if (bucket.count > GUEST_MAX_WRITES) {
+    const retrySeconds = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+    res.set('Retry-After', String(retrySeconds));
+    return res.status(429).json({
+      error: `Too many requests from this table — please wait ${Math.ceil(retrySeconds / 60)} minute(s) and try again.`,
+    });
+  }
+
+  next();
+}
+
+// The daily passcode is written on the counter, so someone ordering from home
+// cannot guess their way into the kitchen queue.
+function verifyTablePasscode(body) {
+  const expected = readSettings().tablePasscode;
+  if (!expected) return;
+
+  const provided = String(body?.passcode ?? '').trim();
+  const digest = (value) => crypto.createHash('sha256').update(String(value)).digest();
+  const matches = provided.length === expected.length && crypto.timingSafeEqual(digest(provided), digest(expected));
+
+  if (!matches) {
+    throw new ApiError(
+      403,
+      "Wrong table passcode — ask your server for today's 4-digit code.",
+      { passcode: true },
+    );
   }
 }
 
@@ -102,7 +167,14 @@ app.post('/api/auth/login', (req, res) => {
   const role = roleForPin(req.body?.pin);
   if (!role) {
     recordFailedLogin(ip);
-    return res.status(401).json({ error: 'That PIN is not recognised.' });
+    const left = loginAttemptsLeft(ip);
+    return res.status(401).json({
+      error:
+        left > 0
+          ? `That PIN is not recognised. ${left} ${left === 1 ? 'try' : 'tries'} left before a 5-minute cooldown.`
+          : 'Too many wrong PINs — sign-in is paused for 5 minutes.',
+      attemptsLeft: left,
+    });
   }
 
   clearLoginAttempts(ip);
@@ -118,6 +190,63 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+// Rotating the door PINs needs the current owner PIN, so a stolen staff session
+// cannot lock the owner out of their own restaurant.
+app.post('/api/auth/pins', requireApi('owner'), (req, res, next) => {
+  try {
+    const ip = clientIp(req);
+    const waitMs = loginRetryAfterMs(ip);
+    if (waitMs > 0) {
+      res.set('Retry-After', String(Math.ceil(waitMs / 1000)));
+      throw new ApiError(429, 'Too many wrong PINs. Try again in a few minutes.');
+    }
+
+    const body = req.body ?? {};
+    if (roleForPin(body.currentPin) !== 'owner') {
+      recordFailedLogin(ip);
+      throw new ApiError(401, 'Your current owner PIN is not correct.');
+    }
+
+    const changes = {};
+    if (body.ownerPin !== undefined && String(body.ownerPin).trim()) {
+      changes.owner = String(body.ownerPin).trim();
+    }
+    if (body.staffPin !== undefined && String(body.staffPin).trim()) {
+      changes.staff = String(body.staffPin).trim();
+    }
+    if (!Object.keys(changes).length) {
+      throw new ApiError(400, 'Enter a new owner PIN, a new staff PIN, or both.');
+    }
+
+    for (const [role, pin] of Object.entries(changes)) {
+      if (!isValidPin(pin)) throw new ApiError(400, `${ROLE_LABELS[role]} PIN must be 4 to 8 digits.`);
+      if (pinManagedByEnv(role)) {
+        throw new ApiError(
+          409,
+          `${ROLE_LABELS[role]} PIN is set by the ${role === 'owner' ? 'OWNER_PIN' : 'STAFF_PIN'} environment variable. Change it there instead.`,
+        );
+      }
+    }
+
+    if (changes.owner && changes.staff && changes.owner === changes.staff) {
+      throw new ApiError(400, 'Owner and staff PINs must be different.');
+    }
+    if (changes.owner && !changes.staff && roleForPin(changes.owner) === 'staff') {
+      throw new ApiError(400, 'That is the current staff PIN — pick a different owner PIN.');
+    }
+    if (changes.staff && !changes.owner && roleForPin(changes.staff) === 'owner') {
+      throw new ApiError(400, 'That is the current owner PIN — pick a different staff PIN.');
+    }
+
+    for (const [role, pin] of Object.entries(changes)) setPin(role, pin);
+    clearLoginAttempts(ip);
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, changed: Object.keys(changes) });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // --- Server-Sent Events: the kitchen board updates the instant an order changes.
 const streamClients = new Set();
 
@@ -130,6 +259,10 @@ function broadcast(event, payload) {
       streamClients.delete(client);
     }
   }
+
+  // Every mutation is announced on the stream, so this is the one place that
+  // needs to remember to refresh the optional Postgres mirror.
+  scheduleMirror();
 }
 
 app.get('/api/events', requireApi('owner', 'staff'), (req, res) => {
@@ -278,7 +411,11 @@ app.get('/api/public/config', (_req, res) => {
     restaurantName: 'Saffron & Sage',
     upiId: settings.upiId,
     googleReviewUrl: settings.googleReviewUrl,
-    gstPercent: 5,
+    cgstPercent: settings.cgstPercent,
+    sgstPercent: settings.sgstPercent,
+    gstPercent: settings.cgstPercent + settings.sgstPercent,
+    // Guests only learn whether a passcode is needed, never the code itself.
+    passcodeRequired: Boolean(settings.tablePasscode),
   });
 });
 
@@ -370,9 +507,10 @@ app.patch('/api/tables/:id', requireApi('owner'), (req, res, next) => {
 });
 
 // --- Guest self-service: water, waiter, bill -------------------------------
-app.post('/api/service-requests', (req, res, next) => {
+app.post('/api/service-requests', guestRateLimit, (req, res, next) => {
   try {
     const body = req.body ?? {};
+    verifyTablePasscode(body);
     const code = normaliseTable(body.table);
     if (!code) throw new ApiError(400, 'Choose your table before calling for service.');
 
@@ -423,7 +561,7 @@ app.patch('/api/service-requests/:id', requireApi('owner', 'staff'), (req, res, 
 // The running bill for a table, used by the guest's "View & Pay Bill" sheet.
 app.get('/api/tables/:code/bill', (req, res, next) => {
   try {
-    const bill = getTableBill(req.params.code);
+    const bill = getTableBill(req.params.code, readSettings());
     if (!bill) throw new ApiError(404, 'That table is not part of the floor plan.');
     res.set('Cache-Control', 'no-store');
     res.json({ bill });
@@ -510,9 +648,10 @@ app.get('/api/orders/:id', (req, res, next) => {
   }
 });
 
-app.post('/api/orders', (req, res, next) => {
+app.post('/api/orders', guestRateLimit, (req, res, next) => {
   try {
     const body = req.body ?? {};
+    verifyTablePasscode(body);
     const code = normaliseTable(body.table);
     if (!code) throw new ApiError(400, 'Choose your table before placing the order.');
 
@@ -536,6 +675,7 @@ app.post('/api/orders', (req, res, next) => {
     const order = createOrder({
       tableNumber: section.tableCode,
       tableCode: section.tableCode,
+      note: cleanText(body.note, 160),
       customerName,
       phone,
       whatsappOptIn,
@@ -599,6 +739,9 @@ function publicSettings(settings) {
     whatsappTestMode: settings.whatsappTestMode,
     upiId: settings.upiId,
     googleReviewUrl: settings.googleReviewUrl,
+    tablePasscode: settings.tablePasscode,
+    cgstPercent: settings.cgstPercent,
+    sgstPercent: settings.sgstPercent,
     hasAccessToken: Boolean(settings.whatsappAccessToken),
     accessTokenPreview: settings.whatsappAccessToken
       ? `••••${settings.whatsappAccessToken.slice(-4)}`
@@ -611,6 +754,7 @@ function settingsSnapshot() {
     settings: publicSettings(readSettings()),
     logs: listAutomationLogs(40),
     inbox: listWhatsAppMessages(40),
+    storage: mirrorStatus(),
   };
 }
 
@@ -686,6 +830,26 @@ app.patch('/api/settings', requireApi('owner'), (req, res, next) => {
       }
     }
 
+    if (body.tablePasscode !== undefined) {
+      const code = String(body.tablePasscode ?? '').trim();
+      if (!/^\d{4}$/.test(code)) {
+        throw new ApiError(400, 'The daily table passcode must be exactly 4 digits.');
+      }
+      patch.tablePasscode = code;
+    }
+
+    for (const [field, label] of [
+      ['cgstPercent', 'CGST'],
+      ['sgstPercent', 'SGST'],
+    ]) {
+      if (body[field] === undefined) continue;
+      const value = Number(body[field]);
+      if (!Number.isFinite(value) || value < 0 || value > 28) {
+        throw new ApiError(400, `${label} % must be a number between 0 and 28.`);
+      }
+      patch[field] = Math.round(value * 100) / 100;
+    }
+
     if (!Object.keys(patch).length) throw new ApiError(400, 'Nothing to update.');
 
     saveSettings(patch);
@@ -696,13 +860,67 @@ app.patch('/api/settings', requireApi('owner'), (req, res, next) => {
   }
 });
 
+// --- Backup & restore ------------------------------------------------------
+app.get('/api/admin/backup', requireApi('owner'), (_req, res) => {
+  const snapshot = exportSnapshot();
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+
+  res.set({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Disposition': `attachment; filename="saffron-sage-backup-${stamp}.json"`,
+    'Cache-Control': 'no-store',
+  });
+  res.send(JSON.stringify(snapshot, null, 2));
+});
+
+app.post('/api/admin/restore', requireApi('owner'), (req, res, next) => {
+  try {
+    const payload = req.body?.backup ?? req.body;
+    if (!payload || typeof payload !== 'object') {
+      throw new ApiError(400, 'Upload a backup file first.');
+    }
+
+    let counts;
+    try {
+      counts = importSnapshot(payload);
+    } catch (error) {
+      throw new ApiError(400, error.message || 'That file could not be restored.');
+    }
+
+    // A backup never carries PIN hashes, so make sure both roles still work.
+    configurePins();
+    ensureSettingDefaults();
+
+    for (const channel of ['menu', 'tables', 'orders', 'service', 'automation']) {
+      broadcast(channel, { restored: true });
+    }
+
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, restored: counts, version: SNAPSHOT_VERSION });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // --- Owner reports --------------------------------------------------------
 app.get('/api/admin/summary', requireApi('owner'), (req, res, next) => {
   try {
     const { start, end, date } = resolveDay(req.query.date);
     const table = normaliseTableCode(req.query.table) || null;
+    const settings = readSettings();
     res.set('Cache-Control', 'no-store');
-    res.json({ date, ...getDaySummary(start, end, table) });
+    res.json({
+      date,
+      ...getDaySummary(start, end, table),
+      // The counter writes the passcode on the stand every morning, so the
+      // owner dashboard always shows today's code.
+      ops: {
+        tablePasscode: settings.tablePasscode,
+        cgstPercent: settings.cgstPercent,
+        sgstPercent: settings.sgstPercent,
+        storageMirror: mirrorEnabled,
+      },
+    });
   } catch (error) {
     next(error);
   }
@@ -1136,8 +1354,26 @@ app.use((error, _req, res, _next) => {
   }
   const status = error.status ?? 500;
   if (status >= 500) console.error('[server]', error);
-  res.status(status).json({ error: error.message || 'Something went wrong.' });
+  res.status(status).json({
+    error: error.message || 'Something went wrong.',
+    ...(error.extra ?? {}),
+  });
 });
+
+// Optional PostgreSQL mirror: rebuild SQLite from the snapshot before the first
+// request so a free-tier restart never loses the menu or the day's orders.
+if (mirrorEnabled) {
+  try {
+    const restored = await restoreFromMirror();
+    console.log(
+      restored.restored
+        ? '[db] restored the latest snapshot from DATABASE_URL'
+        : '[db] DATABASE_URL connected — empty mirror seeded with the local data',
+    );
+  } catch (error) {
+    console.warn(`[db] DATABASE_URL mirror unavailable (${error.message}) — using SQLite only.`);
+  }
+}
 
 const server = app.listen(PORT, HOST, () => {
   const displayHost = HOST === '0.0.0.0' ? '127.0.0.1' : HOST;

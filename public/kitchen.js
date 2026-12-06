@@ -1,4 +1,5 @@
 import { apiFetch, applySession, loadSession, redirectToLogin, wireLogout } from './session.js';
+import { flashBanner, playChime, wireSoundAlerts } from './alerts.js';
 
 const $ = (selector) => document.querySelector(selector);
 const inr = new Intl.NumberFormat('en-IN', {
@@ -153,6 +154,7 @@ function renderBoard() {
       if (!state.seen.has(order.id)) fresh.add(order.id);
     }
   }
+  const freshOrder = fresh.size ? state.orders.find((order) => fresh.has(order.id)) : null;
   for (const order of state.orders) state.seen.add(order.id);
   state.firstLoad = false;
 
@@ -175,6 +177,26 @@ function renderBoard() {
         }
       </section>`;
   }).join('');
+
+  if (freshOrder) announceOrder(freshOrder, fresh.size);
+}
+
+// A new ticket gets a double chime and a banner, so nobody has to stare at the
+// screen during the dinner rush.
+function announceOrder(order, count) {
+  const itemCount = order.items.reduce((sum, item) => sum + item.qty, 0);
+  const notes = [
+    `${itemCount} ${itemCount === 1 ? 'item' : 'items'}`,
+    inr.format(order.total),
+  ];
+  if (count > 1) notes.push(`${count} new orders`);
+
+  playChime('order');
+  flashBanner({
+    title: `New order #${order.orderNumber} · Table ${order.tableCode ?? order.table}`,
+    detail: notes.join(' · '),
+    tone: 'order',
+  });
 }
 
 function orderCard(order, isFresh) {
@@ -206,6 +228,12 @@ function orderCard(order, isFresh) {
           )
           .join('')}
       </ul>
+
+      ${
+        order.note
+          ? `<p class="order-note">📝 ${escapeHtml(order.note)}</p>`
+          : ''
+      }
 
       <div class="order-total"><span>Total</span><strong>${inr.format(order.total)}</strong></div>
 
@@ -387,6 +415,7 @@ function connectStream() {
 }
 
 async function init() {
+  wireSoundAlerts();
   tickClock();
   setInterval(tickClock, 1000);
 

@@ -159,6 +159,10 @@ function ensureOrderTableCode() {
   if (!columns.some((column) => column.name === 'table_code')) {
     db.exec('ALTER TABLE orders ADD COLUMN table_code TEXT');
   }
+  // Cooking instructions / spice level travel with the order to the kitchen.
+  if (!columns.some((column) => column.name === 'note')) {
+    db.exec('ALTER TABLE orders ADD COLUMN note TEXT');
+  }
 
   db.prepare(
     `UPDATE orders SET table_code = UPPER(TRIM(table_number))
@@ -177,11 +181,19 @@ const SETTINGS_DEFAULTS = {
   whatsapp_test_mode: '1',
   upi_id: 'saffronandsage@upi',
   google_review_url: '',
+  table_passcode: '4590',
+  cgst_percent: '2.5',
+  sgst_percent: '2.5',
 };
 
-for (const [key, value] of Object.entries(SETTINGS_DEFAULTS)) {
-  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(key, value);
+// Runs on boot and again after a restore, so a backup taken before a setting
+// existed never leaves the app without a value.
+export function ensureSettingDefaults() {
+  const insert = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+  for (const [key, value] of Object.entries(SETTINGS_DEFAULTS)) insert.run(key, value);
 }
+
+ensureSettingDefaults();
 
 const MENU_SEED = [
   {
@@ -265,6 +277,7 @@ function mapOrder(row, items = []) {
     orderNumber: 1000 + row.id,
     table: row.table_number,
     tableCode: row.table_code ?? row.table_number,
+    note: row.note ?? '',
     customerName: row.customer_name,
     phone: row.phone,
     whatsappOptIn: Boolean(row.whatsapp_opt_in),
@@ -362,6 +375,7 @@ export function getOrder(id) {
 function insertOrderRow({
   tableNumber,
   tableCode = null,
+  note = '',
   customerName = null,
   phone = null,
   whatsappOptIn = false,
@@ -380,13 +394,14 @@ function insertOrderRow({
     const info = db
       .prepare(
         `INSERT INTO orders
-          (table_number, table_code, customer_name, phone, whatsapp_opt_in, payment_method,
+          (table_number, table_code, note, customer_name, phone, whatsapp_opt_in, payment_method,
            payment_status, status, total, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         code,
         code,
+        note,
         customerName,
         phone,
         whatsappOptIn ? 1 : 0,
@@ -721,7 +736,7 @@ export function resolveServiceRequest(id) {
 }
 
 // --- Table bill ------------------------------------------------------------
-export function getTableBill(tableCode) {
+export function getTableBill(tableCode, tax = {}) {
   const table = getTableByCode(tableCode);
   if (!table) return null;
 
@@ -756,8 +771,11 @@ export function getTableBill(tableCode) {
   const dueAmount = grandTotal - paidAmount;
 
   // Menu prices already include GST, so the tax split is carved out of the total.
-  const taxTotal = Math.round(grandTotal - grandTotal / 1.05);
-  const cgst = Math.round(taxTotal / 2);
+  const cgstPercent = taxRate(tax.cgstPercent, 2.5);
+  const sgstPercent = taxRate(tax.sgstPercent, 2.5);
+  const rate = (cgstPercent + sgstPercent) / 100;
+  const taxTotal = rate > 0 ? Math.round(grandTotal - grandTotal / (1 + rate)) : 0;
+  const cgst = rate > 0 ? Math.round(taxTotal * (cgstPercent / (cgstPercent + sgstPercent))) : 0;
   const sgst = taxTotal - cgst;
 
   return {
@@ -770,6 +788,8 @@ export function getTableBill(tableCode) {
     taxableAmount: grandTotal - taxTotal,
     cgst,
     sgst,
+    cgstPercent,
+    sgstPercent,
     taxTotal,
     grandTotal,
     paidAmount,
@@ -936,7 +956,15 @@ const SETTING_FIELDS = {
   whatsappTestMode: 'whatsapp_test_mode',
   upiId: 'upi_id',
   googleReviewUrl: 'google_review_url',
+  tablePasscode: 'table_passcode',
+  cgstPercent: 'cgst_percent',
+  sgstPercent: 'sgst_percent',
 };
+
+function taxRate(value, fallback = 2.5) {
+  const rate = Number(value);
+  return Number.isFinite(rate) && rate >= 0 && rate <= 28 ? rate : fallback;
+}
 
 export function readSettings() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
@@ -948,6 +976,11 @@ export function readSettings() {
     whatsappTestMode: map.whatsapp_test_mode !== '0',
     upiId: map.upi_id ?? '',
     googleReviewUrl: map.google_review_url ?? '',
+    tablePasscode: /^\d{4}$/.test(map.table_passcode ?? '')
+      ? map.table_passcode
+      : SETTINGS_DEFAULTS.table_passcode,
+    cgstPercent: taxRate(map.cgst_percent),
+    sgstPercent: taxRate(map.sgst_percent),
   };
 }
 
@@ -964,6 +997,155 @@ export function saveSettings(patch) {
   }
 
   return readSettings();
+}
+
+// --- Backup & restore ------------------------------------------------------
+const SNAPSHOT_COLUMNS = {
+  menu_items: [
+    'id',
+    'name',
+    'description',
+    'price',
+    'category',
+    'emoji',
+    'available',
+    'created_at',
+  ],
+  tables: ['id', 'table_code', 'label', 'seats', 'is_active', 'created_at'],
+  settings: ['key', 'value'],
+  orders: [
+    'id',
+    'table_number',
+    'table_code',
+    'note',
+    'customer_name',
+    'phone',
+    'whatsapp_opt_in',
+    'payment_method',
+    'payment_status',
+    'status',
+    'total',
+    'created_at',
+    'updated_at',
+  ],
+  order_items: ['id', 'order_id', 'menu_item_id', 'name', 'price', 'qty'],
+  customers: [
+    'id',
+    'customer_key',
+    'name',
+    'phone',
+    'visits',
+    'total_spend',
+    'last_order_at',
+    'created_at',
+    'updated_at',
+  ],
+  feedback: ['id', 'table_code', 'order_id', 'rating', 'note', 'name', 'phone', 'created_at'],
+  service_requests: [
+    'id',
+    'table_code',
+    'request_type',
+    'status',
+    'note',
+    'created_at',
+    'resolved_at',
+  ],
+};
+
+// Secrets never leave the device in a backup file: a restore keeps whatever
+// token and PIN hashes are already stored here.
+const SNAPSHOT_SECRET_KEYS = ['whatsapp_token', 'owner_pin_hash', 'staff_pin_hash'];
+export const SNAPSHOT_VERSION = 1;
+
+export function exportSnapshot() {
+  const data = {};
+  for (const [table, columns] of Object.entries(SNAPSHOT_COLUMNS)) {
+    const rows = db.prepare(`SELECT ${columns.join(', ')} FROM ${table}`).all();
+    data[table] =
+      table === 'settings'
+        ? rows.filter((row) => !SNAPSHOT_SECRET_KEYS.includes(row.key))
+        : rows;
+  }
+
+  return {
+    app: 'saffron-and-sage',
+    version: SNAPSHOT_VERSION,
+    exportedAt: new Date().toISOString(),
+    data,
+  };
+}
+
+function snapshotValue(value) {
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (value === undefined) return null;
+  return value;
+}
+
+/**
+ * Replaces the whole operational database with a backup. Runs in one
+ * transaction so a bad file leaves the restaurant's data untouched.
+ */
+export function importSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') {
+    throw new Error('That file is not a Saffron & Sage backup.');
+  }
+
+  const data = snapshot.data && typeof snapshot.data === 'object' ? snapshot.data : snapshot;
+  const unknown = Object.keys(data).filter((key) => !SNAPSHOT_COLUMNS[key]);
+  if (unknown.length) {
+    throw new Error(`Unknown section in the backup: ${unknown.slice(0, 3).join(', ')}.`);
+  }
+  for (const table of ['menu_items', 'tables', 'orders', 'customers']) {
+    if (!Array.isArray(data[table])) {
+      throw new Error(`The backup is missing its ${table.replace('_', ' ')} section.`);
+    }
+  }
+
+  const preserved = db
+    .prepare(
+      `SELECT key, value FROM settings WHERE key IN (${SNAPSHOT_SECRET_KEYS.map(() => '?').join(', ')})`,
+    )
+    .all(...SNAPSHOT_SECRET_KEYS);
+
+  const counts = {};
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const table of Object.keys(SNAPSHOT_COLUMNS)) {
+      db.prepare(`DELETE FROM ${table}`).run();
+    }
+    try {
+      db.prepare('DELETE FROM sqlite_sequence').run();
+    } catch {
+      /* sqlite_sequence only exists after the first AUTOINCREMENT insert */
+    }
+
+    for (const [table, columns] of Object.entries(SNAPSHOT_COLUMNS)) {
+      const rows = Array.isArray(data[table]) ? data[table] : [];
+      counts[table] = rows.length;
+
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const cols = columns.filter((column) => row[column] !== undefined);
+        if (!cols.length) continue;
+        db.prepare(
+          `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+        ).run(...cols.map((column) => snapshotValue(row[column])));
+      }
+    }
+
+    const restoreSecret = db.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    );
+    for (const row of preserved) restoreSecret.run(row.key, row.value);
+
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
+  ensureSettingDefaults();
+  return counts;
 }
 
 export function addAutomationLog({ type, orderId = null, status, detail = '' }) {
