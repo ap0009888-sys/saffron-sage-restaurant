@@ -11,6 +11,7 @@
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/menu.css" />
   </head>
   <body class="menu-page">
     <header class="menu-header">
@@ -115,16 +116,24 @@
         <button class="service-action" type="button" data-service="water">
           <span aria-hidden="true">💧</span> Bring Water
         </button>
-        <button class="service-action" type="button" data-service="waiter">
-          <span aria-hidden="true">🙋</span> Call Waiter
-        </button>
         <button class="service-action" type="button" data-service="bill">
           <span aria-hidden="true">🧾</span> Request Bill (QR / Cash)
         </button>
       </div>
-      <button class="service-fab" id="service-toggle" type="button" aria-expanded="false">
-        <span aria-hidden="true">🛎️</span> Table Service
-      </button>
+      <div class="service-dock-buttons">
+        <button class="service-fab" id="service-toggle" type="button">
+          <span aria-hidden="true">🙋</span> Call Waiter
+        </button>
+        <button
+          class="service-more"
+          id="service-more"
+          type="button"
+          aria-label="Water or bill request"
+          aria-expanded="false"
+        >
+          ⋯
+        </button>
+      </div>
     </div>
 
     <div class="modal" id="checkout" hidden role="dialog" aria-modal="true" aria-labelledby="checkout-title">
@@ -146,9 +155,26 @@
             <select id="checkout-table-select" aria-label="Select your table"></select>
           </label>
 
+          <label class="field">
+            <span>Table PIN</span>
+            <input
+              id="order-table-pin"
+              class="code-input"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="4"
+              placeholder="4-digit PIN"
+              required
+            />
+          </label>
+          <p class="field-hint">
+            Printed on your table stand — it keeps orders from outside the restaurant out of the
+            kitchen.
+          </p>
+
           <div class="field-row">
             <label class="field">
-              <span>Name (optional)</span>
+              <span>Name</span>
               <input
                 type="text"
                 id="customer-name"
@@ -156,6 +182,7 @@
                 placeholder="Your name"
                 maxlength="80"
                 autocomplete="name"
+                required
               />
             </label>
             <label class="field">
@@ -300,29 +327,29 @@
 
     <div class="modal" id="passcode-modal" hidden role="dialog" aria-modal="true" aria-labelledby="passcode-title">
       <div class="modal-card passcode-card">
-        <div class="sheet-head">
-          <div>
-            <p class="eyebrow">Table check</p>
-            <h2 id="passcode-title">Today's table passcode</h2>
+                  <div class="sheet-head">
+            <div>
+              <p class="eyebrow">Table check</p>
+              <h2 id="passcode-title">Your table PIN</h2>
+            </div>
+            <button class="icon-btn" id="close-passcode" type="button" aria-label="Close">✕</button>
           </div>
-          <button class="icon-btn" id="close-passcode" type="button" aria-label="Close">✕</button>
-        </div>
 
         <p class="muted small passcode-copy">
-          Ask your server for the 4-digit code on your table stand. You only enter it once per
-          visit — it keeps prank orders from outside the restaurant out of the kitchen.
+          Ask your server for the 4-digit PIN printed on your table stand. You only enter it once
+          per visit — it keeps prank orders from outside the restaurant out of the kitchen.
         </p>
 
         <form id="passcode-form" novalidate>
           <label class="field">
-            <span>4-digit table passcode</span>
+            <span>4-digit table PIN</span>
             <input
               id="passcode-input"
               class="code-input"
               inputmode="numeric"
               autocomplete="one-time-code"
               maxlength="4"
-              placeholder="4590"
+              placeholder="4821"
               aria-describedby="passcode-error"
             />
           </label>

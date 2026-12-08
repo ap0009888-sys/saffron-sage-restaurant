@@ -1,5 +1,6 @@
 import {
   SYNC_TABLES,
+  assignMissingTablePins,
   clearPendingTables,
   ensureSettingDefaults,
   pendingTables,
@@ -34,7 +35,13 @@ const MAX_ROWS_PER_INSERT = 200;
 const SHUTDOWN_FLUSH_MS = 3000;
 
 // Timestamps are 13-digit epoch milliseconds: too wide for a PG integer.
-const BIGINT_COLUMNS = new Set(['created_at', 'updated_at', 'resolved_at', 'last_order_at']);
+const BIGINT_COLUMNS = new Set([
+  'created_at',
+  'updated_at',
+  'resolved_at',
+  'last_order_at',
+  'session_started_at',
+]);
 const UNIQUE_COLUMNS = { tables: ['table_code'], customers: ['customer_key'] };
 
 const INDEXES = [
@@ -115,7 +122,17 @@ function createTableSql(table) {
 async function ensureSchema(client) {
   await client.query('BEGIN');
   try {
-    for (const table of SYNC_TABLES) await client.query(createTableSql(table));
+    for (const table of SYNC_TABLES) {
+      await client.query(createTableSql(table));
+      // A database created by an earlier build gains new columns (table PINs,
+      // session start, bill discounts) without losing a single row.
+      for (const column of tableColumns(table)) {
+        if (column.primaryKey) continue;
+        await client.query(
+          `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${columnDefinition(column)}`,
+        );
+      }
+    }
     for (const sql of INDEXES) await client.query(sql);
     await client.query('COMMIT');
   } catch (error) {
@@ -257,10 +274,15 @@ export async function initPostgres() {
   }
 
   // A server created before a setting existed (or without PIN hashes) still
-  // gets working defaults.
+  // gets working defaults. Tables loaded without a self-order PIN are given one
+  // and pushed back, so the per-table PIN works on an existing database.
   ensureSettingDefaults();
-  clearPendingTables();
+  const assignedPins = assignMissingTablePins();
+  clearPendingTables(
+    assignedPins ? SYNC_TABLES.filter((table) => table !== 'tables') : SYNC_TABLES,
+  );
   ready = true;
+  if (assignedPins) scheduleFlush();
   return { enabled: true, seeded: false, counts };
 }
 

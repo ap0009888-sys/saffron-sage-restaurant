@@ -116,6 +116,7 @@ function setTable(code) {
   $('#table-select').value = state.table;
   $('#checkout-table-select').value = state.table;
   $('#checkout-table').textContent = state.table || 'not chosen';
+  $('#order-table-pin').value = storedPin();
   $('#checkout-table-row').hidden = state.tableFixed;
   $('#service-table').textContent = state.table || '—';
   $('#bill-table').textContent = state.table || '—';
@@ -151,31 +152,37 @@ function toast(message, isError = false) {
   }, 3600);
 }
 
-// --- Daily table passcode --------------------------------------------------
-// The code lives in sessionStorage so a table orders two rounds without typing
-// it twice, but a new browser session asks again.
-const PASSCODE_KEY = 'ss-table-passcode';
+// --- Per-table self-order PIN ---------------------------------------------
+// The PIN is kept per table in sessionStorage, so a table orders two rounds
+// without typing it twice, but a new browser session asks again.
+const PIN_KEY = 'ss-table-pin';
 let passcodePrompt = null;
 
-function storedPasscode() {
+function readPinStore() {
   try {
-    return sessionStorage.getItem(PASSCODE_KEY) || '';
+    const raw = sessionStorage.getItem(PIN_KEY);
+    return raw ? JSON.parse(raw) : null;
   } catch {
-    return '';
+    return null;
   }
 }
 
-function storePasscode(code) {
+function storedPin() {
+  const stored = readPinStore();
+  return stored && stored.table === state.table ? String(stored.pin ?? '') : '';
+}
+
+function storePin(pin) {
   try {
-    sessionStorage.setItem(PASSCODE_KEY, code);
+    sessionStorage.setItem(PIN_KEY, JSON.stringify({ table: state.table, pin }));
   } catch {
     /* private mode — the guest simply types it again next round */
   }
 }
 
-function forgetPasscode() {
+function forgetPin() {
   try {
-    sessionStorage.removeItem(PASSCODE_KEY);
+    sessionStorage.removeItem(PIN_KEY);
   } catch {
     /* nothing stored */
   }
@@ -203,29 +210,28 @@ function closePasscodeModal() {
   pending?.resolve('');
 }
 
-async function ensurePasscode(message) {
-  if (state.config.passcodeRequired === false) return '';
-  const existing = storedPasscode();
-  if (existing) return existing;
+async function ensurePin(message) {
+  const existing = storedPin();
+  if (/^\d{4}$/.test(existing)) return existing;
   return askPasscode(message);
 }
 
-// Every guest write goes through here: it attaches the passcode, and a changed
-// code clears the cached one so the next attempt prompts again.
+// Guest writes attach the table's PIN; a rejected PIN clears the cached one so
+// the next attempt prompts again.
 async function guestPost(url, payload, message) {
-  const passcode = await ensurePasscode(message);
-  if (!passcode) return { cancelled: true };
+  const tablePin = await ensurePin(message);
+  if (!tablePin) return { cancelled: true };
 
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...payload, passcode }),
+    body: JSON.stringify({ ...payload, tablePin }),
   });
   const data = await res.json().catch(() => ({}));
 
-  if (res.status === 403 && data.passcode) {
-    forgetPasscode();
-    throw new Error(data.error || 'Ask your server for today’s table passcode.');
+  if (res.status === 403 && data.tablePin) {
+    forgetPin();
+    throw new Error(data.error || 'Ask your server for your table PIN.');
   }
   if (!res.ok) throw new Error(data.error || 'Could not reach the counter.');
 
@@ -489,6 +495,20 @@ async function submitOrder(event) {
     return;
   }
 
+  const name = $('#customer-name').value.trim();
+  if (!name) {
+    showCheckoutError('Add your name so the kitchen can call your order.');
+    $('#customer-name').focus();
+    return;
+  }
+
+  const pin = $('#order-table-pin').value.replace(/\D/g, '').slice(0, 4);
+  if (pin.length !== 4) {
+    showCheckoutError('Enter the 4-digit PIN printed on your table stand.');
+    $('#order-table-pin').focus();
+    return;
+  }
+
   const lines = cartLines();
   if (!lines.length) {
     closeCheckout();
@@ -500,21 +520,31 @@ async function submitOrder(event) {
   button.textContent = 'Placing order…';
 
   try {
-    const { data, cancelled } = await guestPost(
-      '/api/orders',
-      {
+    const res = await fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
         table: state.table,
+        tablePin: pin,
         items: lines.map(({ item, qty }) => ({ id: item.id, qty })),
-        customerName: $('#customer-name').value.trim(),
+        customerName: name,
         phone: $('#customer-phone').value.trim(),
         note: $('#order-note').value.trim(),
         // No payment choice up front — guests settle at the table via the bill.
         paymentMethod: 'Cash',
-      },
-      'Ordering needs today’s 4-digit table passcode.',
-    );
-    if (cancelled) return;
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
 
+    if (res.status === 403 && data.tablePin) {
+      forgetPin();
+      $('#order-table-pin').value = '';
+      $('#order-table-pin').focus();
+      throw new Error(data.error || 'Ask your server for your table PIN.');
+    }
+    if (!res.ok) throw new Error(data.error || 'Could not reach the counter.');
+
+    storePin(pin);
     state.cart.clear();
     updateCartBar();
     closeCheckout();
@@ -591,12 +621,12 @@ function startTracking(orderId) {
 // --- Table service ---------------------------------------------------------
 function openServiceMenu() {
   $('#service-menu').hidden = false;
-  $('#service-toggle').setAttribute('aria-expanded', 'true');
+  $('#service-more').setAttribute('aria-expanded', 'true');
 }
 
 function closeServiceMenu() {
   $('#service-menu').hidden = true;
-  $('#service-toggle').setAttribute('aria-expanded', 'false');
+  $('#service-more').setAttribute('aria-expanded', 'false');
 }
 
 async function requestService(type) {
@@ -612,7 +642,7 @@ async function requestService(type) {
     const { cancelled } = await guestPost(
       '/api/service-requests',
       { table: state.table, type },
-      'Enter the table passcode and we will send someone over.',
+      'Enter your table PIN and we will send someone over.',
     );
     if (cancelled) return;
 
@@ -953,7 +983,10 @@ $('#checkout').addEventListener('click', (event) => {
 });
 $('#checkout-form').addEventListener('submit', submitOrder);
 
-$('#service-toggle').addEventListener('click', () => {
+// The floating Call Waiter button is one tap; the ⋯ button opens the smaller
+// water and bill requests.
+$('#service-toggle').addEventListener('click', () => requestService('waiter'));
+$('#service-more').addEventListener('click', () => {
   if ($('#service-menu').hidden) openServiceMenu();
   else closeServiceMenu();
 });
@@ -998,7 +1031,8 @@ $('#passcode-form').addEventListener('submit', (event) => {
     return;
   }
 
-  storePasscode(code);
+  storePin(code);
+  $('#order-table-pin').value = code;
   $('#passcode-error').hidden = true;
   $('#passcode-modal').hidden = true;
   if ($('#checkout').hidden && $('#bill-modal').hidden) document.body.style.overflow = '';

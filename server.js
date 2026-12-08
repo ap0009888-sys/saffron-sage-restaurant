@@ -34,8 +34,10 @@ import {
   normaliseTableCode,
   readSettings,
   recordCustomerContact,
+  regenerateTablePin,
   resolveServiceRequest,
   saveSettings,
+  settleTableBill,
   updateMenuItem,
   updateOrder,
   updateTable,
@@ -45,6 +47,7 @@ import {
   SESSION_TTL_MS,
   clearLoginAttempts,
   configurePins,
+  countActiveSessions,
   createSession,
   endSession,
   getSession,
@@ -84,6 +87,27 @@ class ApiError extends Error {
     super(message);
     this.status = status;
     this.extra = extra;
+  }
+}
+
+// Each table has its own PIN now, so the same code cannot be reused from the
+// street. Tables created before PINs existed fall back to the daily passcode.
+function verifyGuestPin(body, section) {
+  const expected = String(section?.tablePin ?? '').trim();
+  if (!expected) return verifyTablePasscode(body);
+
+  const provided = String(body?.tablePin ?? body?.passcode ?? '').trim();
+  const digest = (value) => crypto.createHash('sha256').update(String(value)).digest();
+  const matches =
+    provided.length === expected.length &&
+    crypto.timingSafeEqual(digest(provided), digest(expected));
+
+  if (!matches) {
+    throw new ApiError(
+      403,
+      `Enter the 4-digit PIN for Table ${section.tableCode} — it is printed on the table stand.`,
+      { tablePin: true },
+    );
   }
 }
 
@@ -501,6 +525,7 @@ app.patch('/api/tables/:id', requireApi('owner'), (req, res, next) => {
       patch.seats = seats;
     }
     if (body.isActive !== undefined) patch.isActive = Boolean(body.isActive);
+    if (body.isLocked !== undefined) patch.isLocked = Boolean(body.isLocked);
     if (!Object.keys(patch).length) throw new ApiError(400, 'Nothing to update.');
 
     const table = updateTable(id, patch);
@@ -512,11 +537,24 @@ app.patch('/api/tables/:id', requireApi('owner'), (req, res, next) => {
   }
 });
 
+// Rotating one table's self-order PIN is a normal shift task, but it stays
+// owner-only so staff cannot hand out a code without the floor plan owner.
+app.post('/api/tables/:id/pin', requireApi('owner'), (req, res, next) => {
+  try {
+    const table = regenerateTablePin(toId(req.params.id));
+    if (!table) throw new ApiError(404, 'Table not found.');
+    broadcast('tables', { tableCode: table.tableCode, pin: true });
+    res.set('Cache-Control', 'no-store');
+    res.json({ table });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // --- Guest self-service: water, waiter, bill -------------------------------
 app.post('/api/service-requests', guestRateLimit, (req, res, next) => {
   try {
     const body = req.body ?? {};
-    verifyTablePasscode(body);
     const code = normaliseTable(body.table);
     if (!code) throw new ApiError(400, 'Choose your table before calling for service.');
 
@@ -525,6 +563,7 @@ app.post('/api/service-requests', guestRateLimit, (req, res, next) => {
     if (!section.isActive) {
       throw new ApiError(409, `Table ${section.tableCode} is not open right now.`);
     }
+    verifyGuestPin(body, section);
 
     const type = String(body.type ?? body.requestType ?? '').trim().toLowerCase();
     if (!SERVICE_REQUEST_TYPES[type]) {
@@ -573,6 +612,37 @@ app.get('/api/tables/:code/bill', (req, res, next) => {
     res.json({ bill });
   } catch (error) {
     next(error);
+  }
+});
+
+// Applies a discount, records the payment method and closes the table session.
+app.post('/api/tables/:code/settle', requireApi('owner', 'staff'), (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    const rawMethod = String(body.paymentMethod ?? 'UPI').trim().toLowerCase();
+    const paymentMethod =
+      ['Cash', 'UPI', 'Card'].find((method) => method.toLowerCase() === rawMethod) ?? 'UPI';
+
+    const rawValue = body.discountValue === undefined || body.discountValue === ''
+      ? 0
+      : Number(body.discountValue);
+    if (!Number.isFinite(rawValue) || rawValue < 0) {
+      throw new ApiError(400, 'Discount must be zero or a positive number.');
+    }
+
+    const { receipt, table } = settleTableBill(normaliseTable(req.params.code), {
+      discountType: body.discountType ?? 'none',
+      discountValue: rawValue,
+      paymentMethod,
+    });
+
+    broadcast('orders', { event: 'settled', tableCode: receipt.tableCode });
+    broadcast('tables', { tableCode: receipt.tableCode, settled: true });
+    res.set('Cache-Control', 'no-store');
+    res.json({ receipt, table });
+  } catch (error) {
+    if (error instanceof ApiError) return next(error);
+    next(new ApiError(400, error.message || 'Could not settle this bill.'));
   }
 });
 
@@ -657,7 +727,6 @@ app.get('/api/orders/:id', (req, res, next) => {
 app.post('/api/orders', guestRateLimit, (req, res, next) => {
   try {
     const body = req.body ?? {};
-    verifyTablePasscode(body);
     const code = normaliseTable(body.table);
     if (!code) throw new ApiError(400, 'Choose your table before placing the order.');
 
@@ -666,11 +735,16 @@ app.post('/api/orders', guestRateLimit, (req, res, next) => {
     if (!section.isActive) {
       throw new ApiError(409, `Table ${section.tableCode} is not open for orders right now.`);
     }
+    if (section.isLocked) {
+      throw new ApiError(409, `Table ${section.tableCode} is locked — ask a server for help.`);
+    }
+    verifyGuestPin(body, section);
 
     const items = priceCart(body.items);
 
     const paymentMethod = normalisePaymentMethod(body.paymentMethod);
-    const customerName = cleanText(body.customerName, 80) || null;
+    const customerName = cleanText(body.customerName, 80);
+    if (!customerName) throw new ApiError(400, 'Add your name so the kitchen can call your order.');
     const phone = normalisePhone(body.phone);
     const whatsappOptIn = body.whatsappOptIn === true || body.whatsappOptIn === 'true';
 
@@ -930,6 +1004,19 @@ app.get('/api/admin/summary', requireApi('owner'), (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+// Who is on the floor right now, for the Staff & Attendance sections.
+app.get('/api/admin/staff', requireApi('owner'), (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    activeSessions: countActiveSessions(),
+    timeoutMinutes: Math.round(SESSION_TTL_MS / 60000),
+    roles: [
+      { role: 'owner', label: ROLE_LABELS.owner, pinManagedByEnv: pinManagedByEnv('owner') },
+      { role: 'staff', label: ROLE_LABELS.staff, pinManagedByEnv: pinManagedByEnv('staff') },
+    ],
+  });
 });
 
 app.get('/api/admin/export.csv', requireApi('owner'), (req, res, next) => {

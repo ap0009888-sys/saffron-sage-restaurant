@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -90,6 +91,7 @@ db.exec(`
     payment_status TEXT NOT NULL DEFAULT 'Unpaid',
     status TEXT NOT NULL DEFAULT 'Pending',
     total INTEGER NOT NULL,
+    discount_amount INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -149,6 +151,9 @@ db.exec(`
     label TEXT NOT NULL,
     seats INTEGER NOT NULL DEFAULT 4,
     is_active INTEGER NOT NULL DEFAULT 1,
+    table_pin TEXT,
+    is_locked INTEGER NOT NULL DEFAULT 0,
+    session_started_at INTEGER,
     created_at INTEGER NOT NULL
   );
 
@@ -216,6 +221,11 @@ function ensureOrderTableCode() {
   if (!columns.some((column) => column.name === 'note')) {
     db.exec('ALTER TABLE orders ADD COLUMN note TEXT');
   }
+  // The owner can take a percentage or flat discount off a settled bill; the
+  // order total itself becomes the amount actually collected.
+  if (!columns.some((column) => column.name === 'discount_amount')) {
+    db.exec('ALTER TABLE orders ADD COLUMN discount_amount INTEGER NOT NULL DEFAULT 0');
+  }
 
   db.prepare(
     `UPDATE orders SET table_code = UPPER(TRIM(table_number))
@@ -226,6 +236,19 @@ function ensureOrderTableCode() {
 }
 
 ensureOrderTableCode();
+
+// Per-table ordering PINs, a lock flag and the start of the current session are
+// added in place so an existing restaurant.db keeps its data.
+function ensureTableColumns() {
+  const names = new Set(db.prepare('PRAGMA table_info(tables)').all().map((column) => column.name));
+  if (!names.has('table_pin')) db.exec('ALTER TABLE tables ADD COLUMN table_pin TEXT');
+  if (!names.has('is_locked')) {
+    db.exec('ALTER TABLE tables ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!names.has('session_started_at')) db.exec('ALTER TABLE tables ADD COLUMN session_started_at INTEGER');
+}
+
+ensureTableColumns();
 
 const SETTINGS_DEFAULTS = {
   webhook_url: '',
@@ -338,6 +361,7 @@ function mapOrder(row, items = []) {
     paymentStatus: row.payment_status,
     status: row.status,
     total: row.total,
+    discountAmount: row.discount_amount ?? 0,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     items: items.map((item) => ({
@@ -554,7 +578,9 @@ export function getDaySummary(start, end, tableCode = null) {
          COALESCE(SUM(CASE WHEN payment_method = 'UPI' THEN total ELSE 0 END), 0) AS upiAmount,
          COALESCE(SUM(CASE WHEN payment_method = 'UPI' THEN 1 ELSE 0 END), 0) AS upiOrders,
          COALESCE(SUM(CASE WHEN payment_status = 'Paid' THEN total ELSE 0 END), 0) AS paidAmount,
-         COALESCE(SUM(CASE WHEN payment_status = 'Unpaid' THEN total ELSE 0 END), 0) AS unpaidAmount
+         COALESCE(SUM(CASE WHEN payment_status = 'Unpaid' THEN total ELSE 0 END), 0) AS unpaidAmount,
+         COALESCE(SUM(discount_amount), 0) AS discountAmount,
+         COALESCE(SUM(CASE WHEN discount_amount > 0 THEN 1 ELSE 0 END), 0) AS discountOrders
        FROM orders o
        WHERE o.created_at >= ? AND o.created_at < ?${filter}`,
     )
@@ -590,6 +616,7 @@ export function getDaySummary(start, end, tableCode = null) {
     upi: { orders: totals.upiOrders, amount: totals.upiAmount },
     paidAmount: totals.paidAmount,
     unpaidAmount: totals.unpaidAmount,
+    discount: { amount: totals.discountAmount, orders: totals.discountOrders },
     topItems,
     recent: recentIds.map((row) => getOrder(row.id)).filter(Boolean),
   };
@@ -613,6 +640,9 @@ function mapTable(row) {
     label: row.label,
     seats: row.seats,
     isActive: Boolean(row.is_active),
+    tablePin: row.table_pin ?? '',
+    isLocked: Boolean(row.is_locked),
+    sessionStartedAt: row.session_started_at ?? null,
   };
 }
 
@@ -635,15 +665,38 @@ export function getTableByCode(code) {
   return row ? mapTable(row) : null;
 }
 
-export function createTable({ tableCode, label = '', seats = 4 }) {
+/** A fresh 4-digit self-order PIN for one table. */
+export function generateTablePin() {
+  return String(crypto.randomInt(1000, 10000));
+}
+
+export function regenerateTablePin(id) {
+  const existing = getTable(id);
+  if (!existing) return null;
+  let pin = generateTablePin();
+  while (pin === existing.tablePin) pin = generateTablePin();
+  return updateTable(id, { tablePin: pin });
+}
+
+/** Existing floor plans get a PIN the first time the new build boots. */
+export function assignMissingTablePins() {
+  const rows = db.prepare("SELECT id FROM tables WHERE table_pin IS NULL OR table_pin = ''").all();
+  for (const row of rows) {
+    db.prepare('UPDATE tables SET table_pin = ? WHERE id = ?').run(generateTablePin(), row.id);
+  }
+  return rows.length;
+}
+
+export function createTable({ tableCode, label = '', seats = 4, tablePin = null }) {
   const code = normaliseTableCode(tableCode);
   const fallbackLabel = /^T\d+$/.test(code) ? `Table ${code.slice(1)}` : `Table ${code}`;
+  const pin = /^\d{4}$/.test(String(tablePin ?? '')) ? String(tablePin) : generateTablePin();
   const info = db
     .prepare(
-      `INSERT INTO tables (table_code, label, seats, is_active, created_at)
-       VALUES (?, ?, ?, 1, ?)`,
+      `INSERT INTO tables (table_code, label, seats, is_active, table_pin, created_at)
+       VALUES (?, ?, ?, 1, ?, ?)`,
     )
-    .run(code, label || fallbackLabel, seats, Date.now());
+    .run(code, label || fallbackLabel, seats, pin, Date.now());
   return getTable(Number(info.lastInsertRowid));
 }
 
@@ -665,6 +718,14 @@ export function updateTable(id, patch) {
     fields.push('is_active = ?');
     values.push(patch.isActive ? 1 : 0);
   }
+  if (patch.isLocked !== undefined) {
+    fields.push('is_locked = ?');
+    values.push(patch.isLocked ? 1 : 0);
+  }
+  if (patch.tablePin !== undefined) {
+    fields.push('table_pin = ?');
+    values.push(String(patch.tablePin));
+  }
   if (!fields.length) return mapTable(existing);
 
   values.push(id);
@@ -684,6 +745,19 @@ function activeOrderCounts(since) {
   return new Map(rows.map((row) => [row.code, row.count]));
 }
 
+// Lets the table board mark a table with a "New" badge when an order lands.
+function activeTableActivity(since) {
+  const rows = db
+    .prepare(
+      `SELECT COALESCE(table_code, table_number) AS code, MAX(created_at) AS last_order_at
+       FROM orders
+       WHERE status IN ('Pending', 'Preparing', 'Ready') AND created_at >= ?
+       GROUP BY code`,
+    )
+    .all(since);
+  return new Map(rows.map((row) => [row.code, row.last_order_at]));
+}
+
 function dayTableTotals(start, end) {
   const rows = db
     .prepare(
@@ -700,11 +774,13 @@ function dayTableTotals(start, end) {
 
 export function listTablesWithStats(start, end, { includeInactive = false } = {}) {
   const busy = activeOrderCounts(start);
+  const fresh = activeTableActivity(start);
   const today = dayTableTotals(start, end);
 
   return listTables({ includeInactive }).map((table) => ({
     ...table,
     activeOrders: busy.get(table.tableCode) ?? 0,
+    lastActiveAt: fresh.get(table.tableCode) ?? null,
     orders: today.get(table.tableCode)?.orders ?? 0,
     revenue: today.get(table.tableCode)?.revenue ?? 0,
   }));
@@ -796,15 +872,17 @@ export function getTableBill(tableCode, tax = {}) {
   const start = new Date();
   start.setHours(0, 0, 0, 0);
 
-  // "Current session" = everything ordered at this table today, so a guest who
-  // ordered twice sees one running bill instead of two.
+  // "Current session" = everything ordered at this table since the last
+  // settlement (or since opening today), so a guest who orders twice sees one
+  // running bill and a settled table starts clean.
+  const since = Math.max(start.getTime(), table.sessionStartedAt ?? 0);
   const rows = db
     .prepare(
       `SELECT * FROM orders
        WHERE COALESCE(table_code, table_number) = ? AND created_at >= ?
        ORDER BY created_at ASC, id ASC`,
     )
-    .all(table.tableCode, start.getTime());
+    .all(table.tableCode, since);
 
   const orders = rows.map((row) =>
     mapOrder(
@@ -848,6 +926,112 @@ export function getTableBill(tableCode, tax = {}) {
     paidAmount,
     dueAmount,
     payable: dueAmount,
+    isLocked: table.isLocked,
+    sessionStartedAt: table.sessionStartedAt,
+  };
+}
+
+/**
+ * Closes a table's session: applies the discount to the open orders, marks them
+ * paid with the chosen method, and clears the session so the table reads
+ * AVAILABLE until the next order. Returns a print-ready receipt snapshot.
+ */
+export function settleTableBill(
+  tableCode,
+  { discountType = 'none', discountValue = 0, paymentMethod = 'UPI' } = {},
+) {
+  const bill = getTableBill(tableCode, readSettings());
+  if (!bill) throw new Error('That table is not part of the floor plan.');
+  if (!bill.hasOrders) throw new Error('There is no open bill at this table.');
+  if (bill.dueAmount <= 0) throw new Error('This bill is already settled.');
+
+  const due = bill.dueAmount;
+  const type = ['none', 'percent', 'flat'].includes(discountType) ? discountType : 'none';
+  const rawValue = Number(discountValue);
+  if (!Number.isFinite(rawValue) || rawValue < 0) {
+    throw new Error('Enter a valid discount.');
+  }
+
+  let discount = 0;
+  if (type === 'percent') {
+    if (rawValue > 100) throw new Error('A percentage discount cannot be more than 100%.');
+    discount = Math.round((due * rawValue) / 100);
+  } else if (type === 'flat') {
+    discount = Math.min(due, Math.round(rawValue));
+  }
+
+  const payable = Math.max(0, due - discount);
+  const method = ['Cash', 'UPI', 'Card'].includes(paymentMethod) ? paymentMethod : 'UPI';
+  const now = Date.now();
+  const unpaid = bill.orders.filter((order) => order.paymentStatus !== 'Paid');
+  const orderIds = bill.orders.map((order) => order.id);
+  let remaining = discount;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // Spread the discount across the open orders so the day's takings add up.
+    unpaid.forEach((order, index) => {
+      const share =
+        index === unpaid.length - 1
+          ? remaining
+          : Math.min(remaining, Math.round((order.total * discount) / due));
+      remaining -= share;
+      db.prepare(
+        `UPDATE orders
+           SET total = ?, discount_amount = discount_amount + ?, payment_method = ?,
+               payment_status = 'Paid', status = 'Completed', updated_at = ?
+         WHERE id = ?`,
+      ).run(Math.max(0, order.total - share), share, method, now, order.id);
+    });
+
+    // Anything already paid as part of this session is closed with it too.
+    const placeholders = orderIds.map(() => '?').join(', ');
+    db.prepare(
+      `UPDATE orders SET status = 'Completed', updated_at = ? WHERE id IN (${placeholders})`,
+    ).run(now, ...orderIds);
+
+    db.prepare(
+      'UPDATE tables SET session_started_at = ?, is_locked = 0 WHERE table_code = ?',
+    ).run(now, bill.tableCode);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
+  const lines = new Map();
+  for (const order of bill.orders) {
+    for (const item of order.items) {
+      const key = `${item.name}|${item.price}`;
+      const entry = lines.get(key) ?? { name: item.name, price: item.price, qty: 0 };
+      entry.qty += item.qty;
+      lines.set(key, entry);
+    }
+  }
+
+  return {
+    receipt: {
+      restaurantName: 'Saffron & Sage',
+      tableCode: bill.tableCode,
+      tableLabel: bill.tableLabel,
+      settledAt: now,
+      orderNumbers: bill.orders.map((order) => order.orderNumber),
+      items: [...lines.values()],
+      itemCount: bill.itemCount,
+      taxableAmount: bill.taxableAmount,
+      cgst: bill.cgst,
+      sgst: bill.sgst,
+      cgstPercent: bill.cgstPercent,
+      sgstPercent: bill.sgstPercent,
+      subtotal: bill.grandTotal,
+      discount,
+      discountType: type,
+      discountValue: type === 'none' ? 0 : rawValue,
+      payable,
+      paymentMethod: method,
+      upiId: readSettings().upiId,
+    },
+    table: getTableByCode(bill.tableCode),
   };
 }
 
@@ -1064,7 +1248,17 @@ const SNAPSHOT_COLUMNS = {
     'available',
     'created_at',
   ],
-  tables: ['id', 'table_code', 'label', 'seats', 'is_active', 'created_at'],
+  tables: [
+    'id',
+    'table_code',
+    'label',
+    'seats',
+    'is_active',
+    'table_pin',
+    'is_locked',
+    'session_started_at',
+    'created_at',
+  ],
   settings: ['key', 'value'],
   orders: [
     'id',
@@ -1078,6 +1272,7 @@ const SNAPSHOT_COLUMNS = {
     'payment_status',
     'status',
     'total',
+    'discount_amount',
     'created_at',
     'updated_at',
   ],
@@ -1335,12 +1530,12 @@ function seedTables() {
   if (count > 0) return;
 
   const insert = db.prepare(
-    `INSERT OR IGNORE INTO tables (table_code, label, seats, is_active, created_at)
-     VALUES (?, ?, 4, 1, ?)`,
+    `INSERT OR IGNORE INTO tables (table_code, label, seats, is_active, table_pin, created_at)
+     VALUES (?, ?, 4, 1, ?, ?)`,
   );
   const now = Date.now();
   for (let index = 1; index <= 8; index += 1) {
-    insert.run(`T${index}`, `Table ${index}`, now);
+    insert.run(`T${index}`, `Table ${index}`, generateTablePin(), now);
   }
 }
 
@@ -1389,6 +1584,7 @@ function seedIfEmpty() {
 
 seedTables();
 seedIfEmpty();
+assignMissingTablePins();
 backfillCustomers();
 
 const tableCount = db.prepare('SELECT COUNT(*) AS count FROM tables').get().count;

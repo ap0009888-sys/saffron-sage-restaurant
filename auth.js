@@ -183,6 +183,19 @@ export function endSession(req, res) {
   clearSessionCookie(res);
 }
 
+/** Signed-in staff counts for the dashboard's attendance view. */
+export function countActiveSessions() {
+  const now = Date.now();
+  const rows = db
+    .prepare('SELECT role, COUNT(*) AS count FROM sessions WHERE expires_at > ? GROUP BY role')
+    .all(now);
+  const counts = { owner: 0, staff: 0 };
+  for (const row of rows) {
+    if (row.role in counts) counts[row.role] = row.count;
+  }
+  return counts;
+}
+
 // --- Guards ---------------------------------------------------------------
 export function requirePage(...roles) {
   return (req, res, next) => {

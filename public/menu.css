@@ -1,0 +1,39 @@
+/* Menu page: the persistent floating Call Waiter button and its small menu. */
+.service-dock-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.service-fab {
+  background: #c86d2d;
+  border-color: #c86d2d;
+  color: #fff;
+}
+
+.service-fab:hover {
+  background: #b25f24;
+  border-color: #b25f24;
+  color: #fff;
+}
+
+.service-more {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 16px 34px -20px rgba(35, 27, 21, 0.85);
+  cursor: pointer;
+}
+
+.service-more:hover {
+  border-color: #c86d2d;
+  color: #a8521e;
+}
