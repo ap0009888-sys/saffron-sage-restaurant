@@ -88,7 +88,7 @@ function renderForm(data) {
   $('#tax-state').className = `chip ${taxTotal > 0 ? 'paid' : 'subtle'}`;
 
   const mirror = data.storage?.enabled;
-  $('#storage-state').textContent = mirror ? 'Postgres mirror' : 'SQLite file';
+  $('#storage-state').textContent = mirror ? 'PostgreSQL' : 'SQLite file';
   $('#storage-state').className = `chip ${mirror ? 'paid' : 'subtle'}`;
 }
 

@@ -59,7 +59,13 @@ import {
   setPin,
   setSessionCookie,
 } from './auth.js';
-import { mirrorEnabled, mirrorStatus, restoreFromMirror, scheduleMirror } from './store.js';
+import {
+  closePostgres,
+  initPostgres,
+  postgresEnabled,
+  postgresStatus,
+  scheduleFlush,
+} from './store.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -261,8 +267,8 @@ function broadcast(event, payload) {
   }
 
   // Every mutation is announced on the stream, so this is the one place that
-  // needs to remember to refresh the optional Postgres mirror.
-  scheduleMirror();
+  // needs to remember to copy the changed tables to PostgreSQL.
+  scheduleFlush();
 }
 
 app.get('/api/events', requireApi('owner', 'staff'), (req, res) => {
@@ -754,7 +760,7 @@ function settingsSnapshot() {
     settings: publicSettings(readSettings()),
     logs: listAutomationLogs(40),
     inbox: listWhatsAppMessages(40),
-    storage: mirrorStatus(),
+    storage: postgresStatus(),
   };
 }
 
@@ -918,7 +924,7 @@ app.get('/api/admin/summary', requireApi('owner'), (req, res, next) => {
         tablePasscode: settings.tablePasscode,
         cgstPercent: settings.cgstPercent,
         sgstPercent: settings.sgstPercent,
-        storageMirror: mirrorEnabled,
+        storageMirror: postgresEnabled,
       },
     });
   } catch (error) {
@@ -1360,18 +1366,22 @@ app.use((error, _req, res, _next) => {
   });
 });
 
-// Optional PostgreSQL mirror: rebuild SQLite from the snapshot before the first
-// request so a free-tier restart never loses the menu or the day's orders.
-if (mirrorEnabled) {
+// Optional PostgreSQL store: create the tables, then either seed an empty
+// server from the local file or load the existing data down, before the first
+// request arrives.
+if (postgresEnabled) {
   try {
-    const restored = await restoreFromMirror();
+    const state = await initPostgres();
+    // The server may predate a setting or the PIN hashes.
+    configurePins();
     console.log(
-      restored.restored
-        ? '[db] restored the latest snapshot from DATABASE_URL'
-        : '[db] DATABASE_URL connected — empty mirror seeded with the local data',
+      state.seeded
+        ? '[db] DATABASE_URL connected — empty PostgreSQL seeded with the local data'
+        : `[db] DATABASE_URL connected — loaded ${state.counts.orders} orders, ` +
+            `${state.counts.menu_items} menu items, ${state.counts.tables} tables from PostgreSQL`,
     );
   } catch (error) {
-    console.warn(`[db] DATABASE_URL mirror unavailable (${error.message}) — using SQLite only.`);
+    console.warn(`[db] DATABASE_URL unavailable (${error.message}) — using SQLite only.`);
   }
 }
 
@@ -1399,8 +1409,10 @@ server.on('error', (error) => {
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => {
+  process.on(signal, async () => {
     for (const client of streamClients) client.end();
+    // Save anything still queued for PostgreSQL before the process goes away.
+    await closePostgres();
     server.close(() => {
       db.close();
       process.exit(0);

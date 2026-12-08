@@ -11,9 +11,62 @@ export const CATEGORIES = ['Starters', 'Main Course', 'Drinks', 'Desserts'];
 export const ORDER_STATUSES = ['Pending', 'Preparing', 'Ready', 'Completed'];
 export const PAYMENT_METHODS = ['Cash', 'UPI'];
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'restaurant.db'));
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+// node:sqlite is synchronous, and every route is written around that. The
+// local file therefore stays the working copy the app reads and writes, while
+// store.js copies the tables that changed into PostgreSQL when DATABASE_URL is
+// set. See "PostgreSQL sync helpers" below for the API it uses.
+const sqlite = new DatabaseSync(path.join(DATA_DIR, 'restaurant.db'));
+sqlite.exec('PRAGMA journal_mode = WAL;');
+sqlite.exec('PRAGMA foreign_keys = ON;');
+
+/** Tables mirrored into PostgreSQL (sessions stay local: they are per-process). */
+export const SYNC_TABLES = [
+  'tables',
+  'menu_items',
+  'orders',
+  'order_items',
+  'service_requests',
+  'feedback',
+  'customers',
+  'settings',
+  'automation_logs',
+  'whatsapp_messages',
+];
+
+const SYNCED = new Set(SYNC_TABLES);
+const dirtyTables = new Set();
+
+const WRITE_PATTERN =
+  /\b(?:INSERT\s+(?:OR\s+[A-Z]+\s+)?INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+([a-z_][a-z0-9_]*)/gi;
+
+function noteTablesWritten(sql) {
+  const text = String(sql);
+  if (!/(insert|replace|update|delete)/i.test(text)) return;
+  WRITE_PATTERN.lastIndex = 0;
+  let match;
+  while ((match = WRITE_PATTERN.exec(text)) !== null) {
+    const table = match[1].toLowerCase();
+    if (SYNCED.has(table)) dirtyTables.add(table);
+  }
+}
+
+/**
+ * Same handle the rest of the app uses, with one addition: write statements
+ * record their target table so the PostgreSQL copy stays in step.
+ */
+export const db = {
+  prepare(sql) {
+    noteTablesWritten(sql);
+    return sqlite.prepare(sql);
+  },
+  exec(sql) {
+    noteTablesWritten(sql);
+    return sqlite.exec(sql);
+  },
+  close() {
+    return sqlite.close();
+  },
+};
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS menu_items (
@@ -1202,6 +1255,75 @@ export function listWhatsAppMessages(limit = 40) {
       status: row.status,
       createdAt: row.created_at,
     }));
+}
+
+// --- PostgreSQL sync helpers (used by store.js) ----------------------------
+function assertSynced(table) {
+  if (!SYNCED.has(table)) throw new Error(`Unknown table: ${table}`);
+}
+
+/** Column metadata straight from SQLite, so both stores share one schema. */
+export function tableColumns(table) {
+  assertSynced(table);
+  return sqlite
+    .prepare(`PRAGMA table_info(${table})`)
+    .all()
+    .map((column) => ({
+      name: column.name,
+      type: String(column.type ?? ''),
+      notNull: Boolean(column.notnull),
+      defaultValue: column.dflt_value ?? null,
+      primaryKey: Boolean(column.pk),
+    }));
+}
+
+export function tableRowCounts() {
+  const counts = {};
+  for (const table of SYNC_TABLES) {
+    counts[table] = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count;
+  }
+  return counts;
+}
+
+export function readTableRows(table) {
+  assertSynced(table);
+  return sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
+}
+
+/** Replaces one table with rows loaded from PostgreSQL, in one transaction. */
+export function writeTableRows(table, rows) {
+  assertSynced(table);
+  const columns = tableColumns(table).map((column) => column.name);
+  const insert = sqlite.prepare(
+    `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+  );
+  const values = (row) =>
+    columns.map((column) => {
+      const value = row[column];
+      if (value === undefined) return null;
+      if (typeof value === 'boolean') return value ? 1 : 0;
+      return value;
+    });
+
+  sqlite.exec('BEGIN IMMEDIATE');
+  try {
+    sqlite.prepare(`DELETE FROM ${table}`).run();
+    for (const row of rows) insert.run(...values(row));
+    sqlite.exec('COMMIT');
+  } catch (error) {
+    sqlite.exec('ROLLBACK');
+    throw error;
+  }
+
+  return rows.length;
+}
+
+export function pendingTables() {
+  return SYNC_TABLES.filter((table) => dirtyTables.has(table));
+}
+
+export function clearPendingTables(tables = SYNC_TABLES) {
+  for (const table of tables) dirtyTables.delete(table);
 }
 
 // ---------------------------------------------------------------------------
